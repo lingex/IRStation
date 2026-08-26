@@ -1510,7 +1510,7 @@ bool validateEspNowChecksum(JsonDocument &doc) {
   return true;
 }
 
-using EspNowCommandHandler = void (*)(const String &uid, const String &sender);
+using EspNowCommandHandler = void (*)(const String &uid, const String &sender, JsonVariantConst data);
 
 struct EspNowCommandRoute {
   const char *cmd;
@@ -1524,9 +1524,21 @@ enum class EspNowControlCommand : uint8_t {
   Light,
 };
 
-bool runPresetAction(SleepPresetKind kind);
+bool runPresetAction(SleepPresetKind kind, bool hasTemperature = false, uint8_t temperature = 0);
 
-void executeEspNowPowerCommand(const String &uid, const String &sender) {
+bool readEspNowTemperature(JsonVariantConst data, uint8_t &temperature) {
+  JsonVariantConst value = data["temp"];
+  if (!value.is<int>()) return false;
+
+  const int parsed = value.as<int>();
+  const AcCapabilities capabilities = currentCapabilities();
+  if (parsed < capabilities.tempMin || parsed > capabilities.tempMax) return false;
+
+  temperature = static_cast<uint8_t>(parsed);
+  return true;
+}
+
+void executeEspNowPowerCommand(const String &uid, const String &sender, JsonVariantConst data) {
   lastEspNowUid = uid;
   lastEspNowCmd = "power";
   lastEspNowSender = sender;
@@ -1542,6 +1554,8 @@ void executeEspNowPowerCommand(const String &uid, const String &sender) {
 
   if (presetScheduleActive) exitPresetModeForPowerOverride();
   air.power = !air.power;
+  uint8_t temperature;
+  if (readEspNowTemperature(data, temperature)) air.temp = temperature;
   if (!air.power) cancelPresetSchedule(false);
   normalizeConfig();
   saveState();
@@ -1601,23 +1615,23 @@ void executeEspNowControlCommand(EspNowControlCommand command, const char *cmd, 
   showLcdNotice(notice, LcdNoticeKind::Success, LCD_NOTICE_SHORT_MS);
 }
 
-void executeEspNowTempUpCommand(const String &uid, const String &sender) {
+void executeEspNowTempUpCommand(const String &uid, const String &sender, JsonVariantConst) {
   executeEspNowControlCommand(EspNowControlCommand::TempUp, "t_up", uid, sender);
 }
 
-void executeEspNowTempDownCommand(const String &uid, const String &sender) {
+void executeEspNowTempDownCommand(const String &uid, const String &sender, JsonVariantConst) {
   executeEspNowControlCommand(EspNowControlCommand::TempDown, "t_down", uid, sender);
 }
 
-void executeEspNowSwingCommand(const String &uid, const String &sender) {
+void executeEspNowSwingCommand(const String &uid, const String &sender, JsonVariantConst) {
   executeEspNowControlCommand(EspNowControlCommand::Swing, "swing", uid, sender);
 }
 
-void executeEspNowLightCommand(const String &uid, const String &sender) {
+void executeEspNowLightCommand(const String &uid, const String &sender, JsonVariantConst) {
   executeEspNowControlCommand(EspNowControlCommand::Light, "light", uid, sender);
 }
 
-void executeEspNowPresetCommand(SleepPresetKind kind, const char *cmd, const String &uid, const String &sender) {
+void executeEspNowPresetCommand(SleepPresetKind kind, const char *cmd, const String &uid, const String &sender, JsonVariantConst data) {
   lastEspNowUid = uid;
   lastEspNowCmd = cmd;
   lastEspNowSender = sender;
@@ -1632,17 +1646,19 @@ void executeEspNowPresetCommand(SleepPresetKind kind, const char *cmd, const Str
   }
 
   lastIrError = "";
-  if (!runPresetAction(kind)) {
+  uint8_t temperature = 0;
+  const bool hasTemperature = readEspNowTemperature(data, temperature);
+  if (!runPresetAction(kind, hasTemperature, temperature)) {
     lastEspNowError = lastIrError.length() ? lastIrError : "Preset start failed";
   }
 }
 
-void executeEspNowWeekdayCommand(const String &uid, const String &sender) {
-  executeEspNowPresetCommand(SleepPresetKind::Weekday, "weekday", uid, sender);
+void executeEspNowWeekdayCommand(const String &uid, const String &sender, JsonVariantConst data) {
+  executeEspNowPresetCommand(SleepPresetKind::Weekday, "weekday", uid, sender, data);
 }
 
-void executeEspNowWeekendCommand(const String &uid, const String &sender) {
-  executeEspNowPresetCommand(SleepPresetKind::Weekend, "weekend", uid, sender);
+void executeEspNowWeekendCommand(const String &uid, const String &sender, JsonVariantConst data) {
+  executeEspNowPresetCommand(SleepPresetKind::Weekend, "weekend", uid, sender, data);
 }
 
 constexpr EspNowCommandRoute ESPNOW_COMMAND_ROUTES[] = {
@@ -1656,10 +1672,10 @@ constexpr EspNowCommandRoute ESPNOW_COMMAND_ROUTES[] = {
 };
 constexpr uint8_t ESPNOW_COMMAND_ROUTE_COUNT = sizeof(ESPNOW_COMMAND_ROUTES) / sizeof(ESPNOW_COMMAND_ROUTES[0]);
 
-bool dispatchEspNowCommand(const String &cmd, const String &uid, const String &sender) {
+bool dispatchEspNowCommand(const String &cmd, const String &uid, const String &sender, JsonVariantConst data) {
   for (uint8_t i = 0; i < ESPNOW_COMMAND_ROUTE_COUNT; i++) {
     if (cmd == ESPNOW_COMMAND_ROUTES[i].cmd) {
-      ESPNOW_COMMAND_ROUTES[i].handler(uid, sender);
+      ESPNOW_COMMAND_ROUTES[i].handler(uid, sender, data);
       return true;
     }
   }
@@ -1720,7 +1736,7 @@ void processEspNowCommand() {
     return;
   }
 
-  dispatchEspNowCommand(cmd, uid, sender);
+  dispatchEspNowCommand(cmd, uid, sender, doc["dat"]);
 }
 
 void setupEspNow() {
@@ -1740,7 +1756,7 @@ void setupEspNow() {
   lastEspNowError = "";
 }
 
-bool runPresetAction(SleepPresetKind kind) {
+bool runPresetAction(SleepPresetKind kind, bool hasTemperature, uint8_t temperature) {
   SleepPresetMode mode;
   if (!sleepPresetModeFromAir(mode)) {
     lastIrError = "Sleep preset requires current mode cool or heat";
@@ -1758,6 +1774,7 @@ bool runPresetAction(SleepPresetKind kind) {
   cancelPresetSchedule(false);
   air.power = true;
   if (profile.startTemp != 0) air.temp = profile.startTemp;
+  if (hasTemperature) air.temp = temperature;
   normalizeConfig();
   saveState();
   if (!sendCurrentAc()) return false;
