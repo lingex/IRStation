@@ -1,6 +1,7 @@
 #include "SerialConfigRules.h"
 #include <EasyConfigMaintenance.h>
 #include <Arduino.h>
+#include <ArduinoOTA.h>
 #include <ArduinoJson.h>
 #include "Checksum.h"
 #include <LittleFS.h>
@@ -40,7 +41,11 @@ EasyConfigMaintenance serialConfig(Serial, LittleFS, 16384);
 #endif
 
 #ifndef IRSTATION_AP_PASSWORD
-#define IRSTATION_AP_PASSWORD "12345678"
+#define IRSTATION_AP_PASSWORD "irbox"
+#endif
+
+#ifndef IRSTATION_OTA_PASSWORD
+#define IRSTATION_OTA_PASSWORD IRSTATION_AP_PASSWORD
 #endif
 
 #ifndef DEFAULT_AC_PROTOCOL
@@ -3290,6 +3295,38 @@ void setupWiFi() {
   WiFi.softAP(IRSTATION_AP_SSID, IRSTATION_AP_PASSWORD, ESPNOW_CHANNEL);
 }
 
+void setupOta() {
+  // The application owns mDNS so changing device ID keeps working.
+  ArduinoOTA.setMdnsEnabled(false);
+  ArduinoOTA.setPassword(IRSTATION_OTA_PASSWORD);
+  ArduinoOTA.onStart([] {
+    // Filesystem updates require USB; keep the mounted config partition intact.
+    if (ArduinoOTA.getCommand() != U_FLASH || settingsMode || deviceRestartPending) {
+      Update.abort();
+      return;
+    }
+    if (configSavePending) {
+      if (!saveConfigFile()) {
+        Update.abort();
+        return;
+      }
+      configSavePending = false;
+    }
+    irrecv.disableIRIn();
+    showLcdNotice("OTA UPDATING", LcdNoticeKind::Success);
+    drawDisplay();
+    Serial.println("OTA firmware update started");
+  });
+  ArduinoOTA.onEnd([] { Serial.println("OTA complete; rebooting"); });
+  ArduinoOTA.onError([](ota_error_t error) {
+    Update.abort();
+    irrecv.enableIRIn();
+    showLcdNotice("OTA FAILED", LcdNoticeKind::Error);
+    Serial.printf("OTA error: %u\n", static_cast<unsigned>(error));
+  });
+  ArduinoOTA.begin();
+}
+
 void setupWeb() {
   server.on("/", HTTP_GET, handleRoot);
   server.on("/api/state", HTTP_GET, handleState);
@@ -3399,10 +3436,12 @@ void setup() {
   setupEspNow();
   setupWeb();
   startMdns();
+  setupOta();
   drawDisplay();
 }
 
 void loop() {
+  ArduinoOTA.handle();
   serialConfig.poll();
   server.handleClient();
   if (deviceRestartPending && static_cast<int32_t>(millis() - deviceRestartDueMs) >= 0) {

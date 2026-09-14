@@ -49,7 +49,7 @@ decoded A/C IR receive, and `S` for a pending config save.
 
 ## Wi-Fi
 
-Runtime configuration is stored in the 256K LittleFS partition as `/config.json`.
+Runtime configuration is stored in the 192KiB LittleFS partition as `/config.json`.
 Edit `data/config.json` before uploading the filesystem, or edit `/config.json`
 with a web file tool after the device is running. After an in-place file edit,
 call `/api/reload-config` or reboot so the firmware refreshes its in-memory
@@ -195,9 +195,39 @@ The default IR protocol is `KELVINATOR`, configured in `platformio.ini` and mirr
 
 ## Build
 
-The project uses a custom 4MB partition table: a 3MB factory app partition plus a 256K LittleFS partition named `littlefs`. OTA update partitions are not reserved in this first firmware.
+The custom 4MiB partition table uses two 1.875MiB OTA application slots and a
+192KiB LittleFS partition, with no unallocated tail space.
+
+| Partition | Offset | Size |
+| --- | --- | --- |
+| NVS | `0x9000` | 20KiB |
+| OTA metadata | `0xe000` | 8KiB |
+| app0 (ota_0) | `0x10000` | 1920KiB |
+| app1 (ota_1) | `0x1f0000` | 1920KiB |
+| littlefs | `0x3d0000` | 192KiB |
+
+For the first installation or migration from the factory-only partition table,
+back up `/config.json` through the web config editor, save it as `data/config.json`,
+then upload both firmware and filesystem over USB. The filesystem moves to a new
+offset; the partition change cannot be installed through an ordinary OTA update.
 
 ```powershell
-pio run
-pio run --target uploadfs
+pio run -e esp32c3 --target upload
+pio run -e esp32c3 --target uploadfs
 ```
+
+Subsequent firmware updates use ArduinoOTA on port 3232 in STA or fallback AP
+mode. Set `IRSTATION_OTA_PASSWORD` in `include/secrets.h` to customize the device's
+OTA password; the default is the fallback AP password (`12345678`). Set the same
+password in the upload shell and supply the device's IP or mDNS hostname:
+
+```powershell
+$env:IRSTATION_OTA_PASSWORD = '12345678'
+pio run -e esp32c3_ota --target upload --upload-port irstation-01.local
+```
+
+Use `192.168.4.1` when connected to the fallback AP. Firmware OTA preserves
+`/config.json` and reboots after success. Pending configuration is saved before
+updating; uploads are rejected during LCD settings mode or a pending restart.
+Filesystem uploads use USB only. Each firmware must fit within 1,966,080 bytes;
+the OTA environment checks the same limit during builds.
