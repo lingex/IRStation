@@ -1,3 +1,5 @@
+#include "SerialConfigRules.h"
+#include <EasyConfigMaintenance.h>
 #include <Arduino.h>
 #include <ArduinoJson.h>
 #include "Checksum.h"
@@ -22,6 +24,8 @@
 #if __has_include("secrets.h")
 #include "secrets.h"
 #endif
+
+EasyConfigMaintenance serialConfig(Serial, LittleFS, 16384);
 
 #ifndef WIFI_SSID
 #define WIFI_SSID ""
@@ -1095,6 +1099,11 @@ void writeSleepPresetProfile(JsonObject parent, const char *key, const SleepPres
 }
 
 bool saveConfigFile() {
+  if (serialConfig.restartRequired()) {
+    configSavePending = false;
+    configError = "Serial configuration saved; restart before saving runtime state";
+    return false;
+  }
   if (!fileSystemReady) {
     configError = "LittleFS is not mounted";
     return false;
@@ -3264,6 +3273,7 @@ void setupWiFi() {
     WiFi.begin(wifiSsid.c_str(), wifiPassword.c_str());
     const uint32_t start = millis();
     while (WiFi.status() != WL_CONNECTED && millis() - start < 15000) {
+      serialConfig.poll();
       delay(200);
     }
   }
@@ -3307,6 +3317,53 @@ void setupWeb() {
   server.begin();
 }
 
+bool validateSerialConfig(const String &content, String &error) {
+  using namespace SerialConfigRules;
+  JsonDocument doc;
+  const auto result = deserializeJson(doc, content);
+  if (result) { error = result.c_str(); return false; }
+  JsonObjectConst root = doc.as<JsonObjectConst>();
+  if (!text(root["id"], "id", 64, error)) return false;
+  for (const char *key : {"wifi", "state", "lcd", "ir", "preset"})
+    if (!object(root[key], key, error)) return false;
+  if (!text(root["wifi"]["ssid"], "wifi.ssid", 32, error) ||
+      !text(root["wifi"]["password"], "wifi.password", 64, error) ||
+      !integer(root["lcd"]["backlightBrightness"], "lcd.backlightBrightness", 0, 100, error) ||
+      !integer(root["ir"]["model"], "ir.model", 0, INT16_MAX, error)) return false;
+  String protocol = root["ir"]["protocol"] | DEFAULT_AC_PROTOCOL;
+  protocol.toUpperCase();
+  if (!validProtocol(protocol)) return fail(error, "ir.protocol", "is not supported");
+  const decode_type_t protocolType = strToDecodeType(protocol.c_str());
+  if (!root["ir"]["model"].isNull() && !validModelForProtocol(protocolType, root["ir"]["model"].as<int16_t>()))
+    return fail(error, "ir.model", "is not supported by the selected protocol");
+  const auto caps = capabilitiesForProtocol(protocol);
+  JsonObjectConst state = root["state"].as<JsonObjectConst>();
+  if (!integer(state["temp"], "state.temp", caps.tempMin, caps.tempMax, error)) return false;
+  for (const char *key : {"power", "swing", "displayLight", "light"})
+    if (!checkBoolean(state[key], key, error)) return false;
+  if (!state["mode"].isNull() && !validMode(state["mode"].as<String>()))
+    return fail(error, "state.mode", "is not supported");
+  if (!state["fan"].isNull() && normalizeFan(state["fan"].as<String>(), caps).isEmpty())
+    return fail(error, "state.fan", "is not supported");
+  for (const char *day : {"weekday", "weekend"}) {
+    if (!object(root["preset"][day], day, error)) return false;
+    for (const char *mode : {"cool", "heat"}) {
+      const JsonVariantConst value = root["preset"][day][mode];
+      if (!object(value, mode, error)) return false;
+      const JsonObjectConst profile = value.as<JsonObjectConst>();
+      if (!time(profile["time"], "preset.time", error) ||
+          !integer(profile["targetTemp"], "preset.targetTemp", caps.tempMin, caps.tempMax, error)) return false;
+      if (!profile["startTemp"].isNull() &&
+          !(profile["startTemp"].is<int>() && profile["startTemp"].as<int>() == 0) &&
+          !integer(profile["startTemp"], "preset.startTemp", caps.tempMin, caps.tempMax, error)) return false;
+      if (!profile["action"].isNull() && profile["action"] != "off" && profile["action"] != "temp")
+        return fail(error, "preset.action", "must be off or temp");
+    }
+  }
+  error = "";
+  return true;
+}
+
 void setup() {
   pinMode(PIN_LCD_BL, OUTPUT);
   backlightPwmReady = ledcAttach(PIN_LCD_BL, LCD_BACKLIGHT_PWM_HZ, LCD_BACKLIGHT_PWM_BITS);
@@ -3324,10 +3381,12 @@ void setup() {
   setBacklight(true);
   lastWebActivityMs = millis();
 
+  Serial.setRxBufferSize(2048);
   Serial.begin(115200);
   delay(100);
 
   loadConfigFile();
+  serialConfig.begin("IRStation", fileSystemReady, validateSerialConfig, [] { ESP.restart(); });
   applyBacklightOutput();
 
   u8g2.begin();
@@ -3344,6 +3403,7 @@ void setup() {
 }
 
 void loop() {
+  serialConfig.poll();
   server.handleClient();
   if (deviceRestartPending && static_cast<int32_t>(millis() - deviceRestartDueMs) >= 0) {
     delay(50);
