@@ -17,7 +17,7 @@ DIY ESP32-C3 air-conditioner IR remote with a 128x64 ST7567 LCD, web control, an
 | Button 2 | GPIO0 | `B2` |
 | Status LED | GPIO10 | `LED` |
 
-The LCD is driven as an ST7567 128x64 display with U8g2 software SPI. Backlight is PWM dimmed on `LCD_BL`, treated as active-low because the schematic uses a P-channel MOSFET high-side switch. Saved brightness is `1`-`100`, defaulting to `30`.
+The LCD is driven as an ST7567 128x64 display with U8g2 software SPI. Backlight is PWM dimmed on `LCD_BL`, treated as active-low because the schematic uses a P-channel MOSFET high-side switch. Each saved brightness is `0`-`100`; `0` turns the backlight off.
 
 ## LCD And Buttons
 
@@ -39,9 +39,24 @@ normal state. Any B2 or web power operation cancels an active preset.
 LCD settings mode edits a draft state only. `B1` short press moves to the next
 available setting, `B1` long press commits the draft and schedules a debounced
 save, `B2` short press moves the selected value forward, and `B2` long press
-moves it backward. Unsupported settings for the selected protocol are skipped. LCD backlight brightness is also available in settings mode and is adjusted in 5% steps.
+moves it backward. Unsupported settings for the selected protocol are skipped.
+The four LCD brightness settings are adjusted in 5% steps: `D-ACT` (day wake),
+`D-IDLE` (day idle), `N-ACT` (night wake), and `N-IDLE` (night idle).
 
-The normal LCD page shows time/date, AP/STA Wi-Fi status, signal bars, A/C
+Requests and buttons wake the backlight at the current period's `active`
+brightness for 15 seconds. Existing ESP-NOW, IR receive, and scheduled-action
+wake events also use this brightness. After 15 seconds without activity, the
+backlight uses `idle` while the A/C is on and turns off while the A/C is off.
+The open web page polls every 5 seconds, keeping the backlight awake.
+
+`lcd.brightness` defines the day profile (defaults: active `45`, idle `10`).
+`lcd.night` defines the night profile (defaults: active `35`, idle `0`) and
+local `HH:MM` start/end times (defaults: `23:00` to `07:55`). The night period
+includes the start time and excludes the end time, supports crossing midnight,
+and is disabled when start and end are equal. Before the clock synchronizes,
+the day profile is used. The selected period updates automatically.
+
+The normal LCD page shows time/date as `11:10  Sep,27th` (24-hour time), AP/STA Wi-Fi status, signal bars, A/C
 state, fan bars, swing, and indoor display light state when supported. Short
 inverted notices appear for send/save/config/IR-learning events. The bottom
 right status mark is `!` for IR error, `*` for recent IR send, `R` for recent
@@ -75,7 +90,16 @@ operation.
     "displayLight": true
   },
   "lcd": {
-    "backlightBrightness": 30
+    "brightness": {
+      "active": 45,
+      "idle": 10
+    },
+    "night": {
+      "start": "23:00",
+      "end": "07:55",
+      "active": 35,
+      "idle": 0
+    }
   },
   "ir": {
     "protocol": "KELVINATOR",
@@ -108,7 +132,7 @@ mDNS/Bonjour support on the client device and local network.
 
 The web UI is split into **Daily** and **Advanced** views. Daily contains the
 normal A/C controls and sleep presets. Advanced contains the A/C protocol and
-remote profile, LCD backlight, IR receiver/learning, Wi-Fi setup, a collapsible
+remote profile, four LCD brightness controls and night times, IR receiver/learning, Wi-Fi setup, a collapsible
 `/config.json` editor, and debug messages. The config editor validates JSON in
 the browser and again on the device, then saves and hot-loads supported settings.
 Wi-Fi changes are marked as requiring a restart, and the editor includes a
@@ -142,7 +166,8 @@ so browser or automation commands cannot overwrite an in-progress button edit.
 | Confirmed IR and receive event queue | `/api/ir` |
 | Apply learned A/C state | `/api/ir/apply` |
 | IR protocol config | `/api/config?protocol=KELVINATOR&model=1` |
-| LCD backlight brightness | `/api/config?brightness=30` |
+| LCD day brightness | `/api/config?dayActive=45&dayIdle=10` |
+| LCD night brightness and period | `/api/config?nightActive=35&nightIdle=0&nightStart=23:00&nightEnd=07:55` |
 | Wi-Fi config | `/api/config?ssid=YOUR_WIFI&password=YOUR_PASSWORD` |
 | Read raw JSON config | `GET /api/config-file` |
 | Validate, save, and hot-load raw JSON config | `POST /api/config-file` with the JSON document as the request body |
@@ -158,7 +183,8 @@ Supported UI values:
 - legacy fan aliases are accepted: `low` -> `2`, `medium` -> `3`, `high` -> `4`
 - `swing`: `on`, `off`, `toggle`
 - `light` / `displayLight`: `on`, `off`, `toggle`
-- `brightness` / `backlightBrightness` / `lcdBrightness`: `1`-`100`, saved as LCD backlight percentage
+- `dayActive`, `dayIdle`, `nightActive`, `nightIdle`: `0`-`100`, saved as LCD backlight percentages
+- `nightStart`, `nightEnd`: `HH:MM` in 24-hour format
 - `kind`: `weekday`, `weekend`
 - sleep preset config args: `wdCoolTemp`, `wdCoolTime`, `wdHeatTemp`,
   `wdHeatTime`, `weCoolTemp`, `weCoolTime`, `weCoolTarget`, `weHeatTemp`,
@@ -173,6 +199,10 @@ is the remote-control profile, not the indoor-unit product model. Changing the
 protocol without supplying `model` selects that protocol's default model;
 invalid protocol/model combinations return HTTP 400. For example, GREE YBOFB
 can be selected with `/api/config?protocol=GREE&model=2`.
+
+`/api/state` includes `lcd` with the same brightness/night structure as the
+configuration file. `device.currentBacklightBrightness` reports the actual
+output percentage, and `device.backlight` indicates whether it is above zero.
 
 `/api/state` includes a `capabilities` object for the selected protocol. The
 firmware currently has explicit capability profiles for `KELVINATOR` and `GREE`;

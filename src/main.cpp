@@ -4,6 +4,7 @@
 #include <ArduinoOTA.h>
 #include <ArduinoJson.h>
 #include "Checksum.h"
+#include "LcdSettings.h"
 #include <LittleFS.h>
 #include <IRac.h>
 #include <IRrecv.h>
@@ -75,9 +76,8 @@ constexpr bool LCD_BACKLIGHT_ACTIVE_LOW = true;
 constexpr uint8_t LCD_BACKLIGHT_PWM_BITS = 8;
 constexpr uint16_t LCD_BACKLIGHT_PWM_HZ = 5000;
 constexpr uint16_t LCD_BACKLIGHT_PWM_MAX = (1U << LCD_BACKLIGHT_PWM_BITS) - 1;
-constexpr uint8_t LCD_BACKLIGHT_MIN_BRIGHTNESS = 1;
+constexpr uint8_t LCD_BACKLIGHT_MIN_BRIGHTNESS = 0;
 constexpr uint8_t LCD_BACKLIGHT_MAX_BRIGHTNESS = 100;
-constexpr uint8_t DEFAULT_LCD_BACKLIGHT_BRIGHTNESS = 30;
 constexpr uint32_t BACKLIGHT_IDLE_MS = 15UL * 1000UL;
 constexpr uint32_t DISPLAY_REFRESH_MS = 1000UL;
 constexpr uint32_t BUTTON_DEBOUNCE_MS = 40UL;
@@ -192,7 +192,10 @@ enum class SettingItem : uint8_t {
   Fan,
   Swing,
   Light,
-  Backlight,
+  DayActive,
+  DayIdle,
+  NightActive,
+  NightIdle,
   Count,
 };
 
@@ -275,11 +278,14 @@ String mdnsHostname;
 uint32_t lastIrSendMs = 0;
 uint32_t lastEspNowRxMs = 0;
 uint32_t lastEspNowIgnoredMs = 0;
-uint32_t lastWebActivityMs = 0;
+uint32_t lastActivityMs = 0;
+uint32_t lastBacklightRefreshMs = 0;
 uint32_t lastDisplayRefreshMs = 0;
 uint32_t lcdNoticeUntilMs = 0;
 bool backlightOn = false;
 bool backlightPwmReady = false;
+bool backlightAwake = false;
+bool backlightPreviewActive = false;
 bool apMode = false;
 bool fileSystemReady = false;
 bool configLoaded = false;
@@ -293,8 +299,10 @@ bool presetScheduleActive = false;
 bool espNowReady = false;
 bool mdnsReady = false;
 uint8_t settingsIndex = 0;
-uint8_t backlightBrightness = DEFAULT_LCD_BACKLIGHT_BRIGHTNESS;
-uint8_t editBacklightBrightness = DEFAULT_LCD_BACKLIGHT_BRIGHTNESS;
+LcdSettings lcdSettings;
+LcdSettings editLcdSettings;
+uint8_t currentBacklightBrightness = 0;
+uint8_t backlightPreviewBrightness = 0;
 uint8_t espNowDebugNextIndex = 0;
 uint8_t espNowDebugCount = 0;
 uint8_t irRxEventNextIndex = 0;
@@ -325,8 +333,7 @@ const char INDEX_HTML[] PROGMEM = R"HTML(
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>IRStation</title>
 <style>
-:root{color-scheme:light dark;--bg:#f4f7f5;--panel:#ffffff;--ink:#17201d;--muted:#64706b;--line:#d8e0dc;--accent:#0b8f6a;--warn:#d97706;--heat:#c2410c;--cool:#1371b8}
-@media(prefers-color-scheme:dark){:root{--bg:#121716;--panel:#1c2421;--ink:#eef5f1;--muted:#a5b2ac;--line:#34423d;--accent:#36c494;--warn:#fbbf24;--heat:#fb7a42;--cool:#60a5fa}}
+:root{color-scheme:light;--bg:#f4f7f5;--panel:#ffffff;--ink:#17201d;--muted:#64706b;--line:#d8e0dc;--accent:#0b8f6a;--warn:#d97706;--heat:#c2410c;--cool:#1371b8}
 *{box-sizing:border-box}body{margin:0;font:16px/1.4 system-ui,-apple-system,Segoe UI,sans-serif;background:var(--bg);color:var(--ink)}
 main{width:min(720px,100%);margin:0 auto;padding:18px}
 .top{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:14px}.brand{font-weight:800;font-size:24px}.chip{border:1px solid var(--line);border-radius:999px;padding:6px 10px;color:var(--muted);font-size:13px}
@@ -341,12 +348,13 @@ select{width:100%;min-height:44px;border:1px solid var(--line);border-radius:8px
 input{width:100%;min-height:44px;border:1px solid var(--line);border-radius:8px;background:transparent;color:var(--ink);font:inherit;padding:0 10px}
 textarea{width:100%;min-height:360px;resize:vertical;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--ink);padding:12px;font:13px/1.5 ui-monospace,SFMono-Regular,Consolas,monospace;tab-size:2}
 .step{display:grid;grid-template-columns:54px 1fr 54px;gap:8px;align-items:center}.step button{font-size:26px}.value{text-align:center;font-size:32px;font-weight:800}
+.backlightGrid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}.backlightSlider{margin-top:8px}.nightTimes{display:grid;grid-template-columns:1fr 1fr;gap:14px;margin-top:14px}.nightTimes label{display:block;font-size:13px;color:var(--muted)}.nightTimes input{margin-top:6px}
 .form{display:grid;grid-template-columns:1fr 1fr auto;gap:8px}.presetForm{display:grid;grid-template-columns:1fr auto auto auto;gap:8px;align-items:center}.presetConfig{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin-top:10px}.presetProfile{border-top:1px solid var(--line);padding-top:8px}.presetProfile .inputs{display:grid;grid-template-columns:1fr 1fr;gap:7px}.presetProfile.weekend .inputs{grid-template-columns:1fr 1fr 1fr}.muted{color:var(--muted);font-size:13px;margin-top:8px}
 .configHead{display:flex;align-items:center;justify-content:space-between;gap:12px}.configHead .label{margin:0}.configActions{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;margin-top:10px}.configStatus{min-height:20px;margin-top:8px;color:var(--muted);font-size:13px}.configStatus.ok{color:var(--accent)}.configStatus.error{color:#dc2626}.configEditor{margin-top:12px}.restartNeeded{border-color:var(--warn);color:var(--warn)}
 .debugMsgs{margin:0;white-space:pre-wrap;word-break:break-word;color:var(--muted);font:12px/1.45 ui-monospace,SFMono-Regular,Consolas,monospace}
 .foot{display:flex;flex-wrap:wrap;gap:8px;margin-top:14px;color:var(--muted);font-size:13px}.foot span{border:1px solid var(--line);border-radius:999px;padding:5px 9px}
-@media(pointer:coarse){#backlightSlider{display:none}}
-@media(max-width:520px){main{padding:12px}.grid,.advancedGrid{grid-template-columns:1fr}.wide{grid-column:auto}.form,.presetForm,.presetConfig,.configActions{grid-template-columns:1fr}.temp{font-size:58px}.power{width:78px;height:78px}.status{padding:14px}.pageHead{display:block}.pageHint{text-align:left;margin-top:3px}.configHead{align-items:stretch;flex-direction:column}}
+@media(pointer:coarse){.backlightSlider{display:none}}
+@media(max-width:520px){main{padding:12px}.grid,.advancedGrid,.backlightGrid{grid-template-columns:1fr}.wide{grid-column:auto}.form,.presetForm,.presetConfig,.configActions{grid-template-columns:1fr}.temp{font-size:58px}.power{width:78px;height:78px}.status{padding:14px}.pageHead{display:block}.pageHint{text-align:left;margin-top:3px}.configHead{align-items:stretch;flex-direction:column}}
 </style>
 </head>
 <body>
@@ -386,7 +394,13 @@ textarea{width:100%;min-height:360px;resize:vertical;border:1px solid var(--line
     <div class="advancedGrid">
       <div class="panel wide" id="protocolPanel"><div class="label">AC brand</div><select id="protocolSelect"></select></div>
       <div class="panel" id="modelPanel" style="display:none"><div class="label">Remote profile</div><select id="modelSelect"></select><div class="muted">Remote model, not the indoor-unit product model.</div></div>
-      <div class="panel wide" id="backlightPanel"><div class="label">LCD backlight</div><div class="step"><button id="backlightDown">-</button><div class="value" id="backlightValue">--%</div><button id="backlightUp">+</button></div><input id="backlightSlider" type="range" min="1" max="100" step="1" style="margin-top:8px"><div class="seg" id="backlightQuick" style="margin-top:8px"><button data-v="10">10%</button><button data-v="30">30%</button><button data-v="60">60%</button><button data-v="100">100%</button></div></div>
+      <div class="panel wide" id="backlightPanel">
+        <div class="label">LCD backlight</div><div class="backlightGrid" id="backlightControls"></div>
+        <div class="nightTimes"><label for="nightStart">Night start<input id="nightStart" type="time" required></label><label for="nightEnd">Night end<input id="nightEnd" type="time" required></label></div>
+        <div class="muted">Wake: 15s after requests or buttons. Idle: A/C on. A/C off: backlight off after 15s. All brightness values allow 0%.</div>
+        <div class="muted">Night can span midnight. Equal start/end times disable the night period.</div>
+        <div class="muted" id="backlightCurrent"></div><div class="configStatus" id="backlightStatus" role="status"></div>
+      </div>
       <div class="panel wide" id="irPanel"><div class="label">IR receiver</div><div class="foot"><span id="irrx">No signal</span></div><button id="applyIr" style="margin-top:8px">Apply learned state</button></div>
       <div class="panel wide" id="wifiPanel"><div class="label">Wi-Fi setup</div><div class="form"><input id="ssid" placeholder="SSID"><input id="password" type="password" placeholder="Password"><button id="saveWifi">Save</button></div><div class="muted" id="wifiNote"></div></div>
       <div class="panel wide" id="configFilePanel"><div class="configHead"><div><div class="label">Configuration file</div><div class="muted" style="margin-top:0">Directly edit /config.json. Saving validates and hot-loads supported settings.</div></div><button id="toggleConfigFile">Edit config.json</button></div><div class="configEditor" id="configEditorWrap" hidden><textarea id="configEditor" aria-label="config.json editor" spellcheck="false"></textarea><div class="configStatus" id="configStatus">Not loaded</div><div class="configActions"><button id="formatConfig">Check & format</button><button id="reloadConfigFile">Reload file</button><button id="saveConfigFile">Save & hot-load</button><button id="restartDevice">Restart device</button></div></div></div>
@@ -399,6 +413,8 @@ textarea{width:100%;min-height:360px;resize:vertical;border:1px solid var(--line
 <script>
 const labels={mode:{auto:'Auto',cool:'Cool',heat:'Heat',dry:'Dry',fan:'Fan'},fan:{auto:'Auto','1':'1','2':'2','3':'3','4':'4','5':'5'},swing:{true:'On',false:'Off'}};
 let state=null;
+let lcdConfig=null;
+const BACKLIGHT_FIELDS={dayActive:{group:'brightness',value:'active',label:'Day wake'},dayIdle:{group:'brightness',value:'idle',label:'Day idle'},nightActive:{group:'night',value:'active',label:'Night wake'},nightIdle:{group:'night',value:'idle',label:'Night idle'}};
 let protocolModels={};
 let configEditorLoaded=false;
 let configValidationTimer=0;
@@ -439,13 +455,21 @@ function renderCaps(s){
  const c=s.capabilities||{fanMax:5,displayLight:true}; document.querySelectorAll('#fans button').forEach(b=>{const v=b.dataset.v; b.style.display=(v=='auto'||Number(v)<=c.fanMax)?'':'none';});
  document.getElementById('lightPanel').style.display=c.displayLight?'block':'none';
 }
-function clampBacklight(v){return Math.max(1,Math.min(100,Number(v)||30));}
-function updateBacklightUi(v){
- const b=clampBacklight(v); if(state)state.backlightBrightness=b;
- document.getElementById('backlightValue').textContent=b+'%';
- const slider=document.getElementById('backlightSlider'); slider.value=b;
- document.querySelectorAll('#backlightQuick button').forEach(btn=>btn.classList.toggle('active',Number(btn.dataset.v)==b));
+function clampBacklight(v){const b=Number(v); return Math.max(0,Math.min(100,Number.isFinite(b)?Math.round(b):0));}
+function backlightValue(key){const field=BACKLIGHT_FIELDS[key]; return lcdConfig?lcdConfig[field.group][field.value]:0;}
+function updateBacklightUi(key,v){
+ const b=clampBacklight(v); const field=BACKLIGHT_FIELDS[key]; if(lcdConfig)lcdConfig[field.group][field.value]=b;
+ document.getElementById(key+'Value').textContent=b+'%'; document.getElementById(key+'Slider').value=b;
  return b;
+}
+function renderBacklight(s){
+ lcdConfig=s.lcd;
+ Object.keys(BACKLIGHT_FIELDS).forEach(key=>{if(document.activeElement!==document.getElementById(key+'Slider'))updateBacklightUi(key,backlightValue(key));});
+ setValue('nightStart',lcdConfig.night.start); setValue('nightEnd',lcdConfig.night.end);
+ document.getElementById('backlightCurrent').textContent='Current backlight: '+s.device.currentBacklightBrightness+'%';
+}
+function setBacklightStatus(message,kind=''){
+ const el=document.getElementById('backlightStatus'); el.textContent=message; el.className='configStatus'+(kind?' '+kind:'');
 }
 function setValue(id,v){const el=document.getElementById(id); if(el&&document.activeElement!==el)el.value=v==null?'':v;}
 function profileTime(p){return p&&p.time?p.time:'07:50';}
@@ -527,7 +551,7 @@ async function restartDevice(){
  }catch(error){setConfigStatus(error.message,'error'); button.disabled=false;}
 }
 function render(s){
- state=s.state; state.backlightBrightness=s.device.backlightBrightness||30; document.getElementById('temp').textContent=state.temp; document.getElementById('temp2').textContent=state.temp+'C';
+ state=s.state; document.getElementById('temp').textContent=state.temp; document.getElementById('temp2').textContent=state.temp+'C';
  document.getElementById('mode').textContent=labels.mode[state.mode]||state.mode; document.getElementById('fan').textContent=labels.fan[state.fan]||state.fan;
  document.getElementById('swing').textContent=state.swing?'On':'Off'; document.getElementById('power').classList.toggle('off',!state.power);
  document.getElementById('net').textContent=s.device.wifi+' / '+s.device.ip; document.getElementById('ip').textContent='IP '+s.device.ip;
@@ -535,7 +559,7 @@ function render(s){
  document.getElementById('rssi').textContent='RSSI '+s.device.rssi; document.getElementById('channel').textContent='CH '+((s.espnow&&s.espnow.channel)||'--'); document.getElementById('proto').textContent='Protocol '+s.ir.protocol+'/'+s.ir.model;
  const protocolSelect=document.getElementById('protocolSelect'); if(protocolSelect.options.length) protocolSelect.value=s.ir.protocol;
  renderModelSelect(s.ir.protocol,s.ir.model);
- updateBacklightUi(state.backlightBrightness);
+ renderBacklight(s);
  renderCaps(s);
  mark('#modes',state.mode); mark('#fans',state.fan); mark('#swings',state.swing?'on':'off'); mark('#lights',state.displayLight?'on':'off');
  const preset=s.preset||{}; const profiles=preset.profiles||{}; const weekday=profiles.weekday||{}; const weekend=profiles.weekend||{};
@@ -548,7 +572,11 @@ function render(s){
 }
 async function refresh(){try{render(await api('/api/state'))}catch(e){document.getElementById('net').textContent='Offline'}}
 async function control(q){render(await api('/api/control?'+q));}
-function setBacklightBrightness(v){const b=updateBacklightUi(v); api('/api/config?brightness='+b).then(render);}
+async function saveBacklight(query){
+ try{render(await api('/api/config?'+query)); setBacklightStatus('Updated. Saving automatically.','ok');}
+ catch(error){setBacklightStatus(error.message,'error'); await refresh();}
+}
+function setBacklightBrightness(key,v){const b=updateBacklightUi(key,v); return saveBacklight(key+'='+b);}
 function presetConfigQuery(){
  const ids=['wdCoolTemp','wdCoolTime','wdHeatTemp','wdHeatTime','weCoolTemp','weCoolTime','weCoolTarget','weHeatTemp','weHeatTime','weHeatTarget'];
  return ids.map(id=>id+'='+encodeURIComponent(document.getElementById(id).value)).join('&');
@@ -560,11 +588,18 @@ document.querySelectorAll('#modes button').forEach(b=>b.onclick=()=>control('mod
 document.querySelectorAll('#fans button').forEach(b=>b.onclick=()=>control('fan='+b.dataset.v));
 document.querySelectorAll('#swings button').forEach(b=>b.onclick=()=>control('swing='+b.dataset.v));
 document.querySelectorAll('#lights button').forEach(b=>b.onclick=()=>control('light='+b.dataset.v));
-document.getElementById('backlightDown').onclick=()=>setBacklightBrightness((state&&state.backlightBrightness||30)-5);
-document.getElementById('backlightUp').onclick=()=>setBacklightBrightness((state&&state.backlightBrightness||30)+5);
-document.getElementById('backlightSlider').oninput=e=>updateBacklightUi(e.target.value);
-document.getElementById('backlightSlider').onchange=e=>setBacklightBrightness(e.target.value);
-document.querySelectorAll('#backlightQuick button').forEach(b=>b.onclick=()=>setBacklightBrightness(b.dataset.v));
+document.getElementById('backlightControls').innerHTML=Object.entries(BACKLIGHT_FIELDS).map(([key,field])=>
+ '<div data-backlight="'+key+'"><div class="label">'+field.label+'</div><div class="step"><button data-delta="-5" aria-label="Decrease '+field.label+'">-</button><div class="value" id="'+key+'Value">--%</div><button data-delta="5" aria-label="Increase '+field.label+'">+</button></div><input class="backlightSlider" id="'+key+'Slider" aria-label="'+field.label+' brightness" type="range" min="0" max="100" step="1"></div>'
+).join('');
+document.querySelectorAll('[data-backlight]').forEach(row=>{
+ const key=row.dataset.backlight;
+ row.querySelectorAll('button').forEach(b=>b.onclick=()=>setBacklightBrightness(key,backlightValue(key)+Number(b.dataset.delta)));
+ const slider=row.querySelector('input'); slider.oninput=e=>updateBacklightUi(key,e.target.value); slider.onchange=e=>setBacklightBrightness(key,e.target.value);
+});
+['nightStart','nightEnd'].forEach(key=>document.getElementById(key).onchange=e=>{
+ if(e.target.checkValidity())saveBacklight(key+'='+encodeURIComponent(e.target.value));
+ else setBacklightStatus('Use a valid time in HH:MM format.','error');
+});
 document.getElementById('protocolSelect').onchange=e=>api('/api/config?protocol='+encodeURIComponent(e.target.value)).then(render);
 document.getElementById('modelSelect').onchange=e=>api('/api/config?model='+encodeURIComponent(e.target.value)).then(render);
 document.getElementById('applyIr').onclick=()=>api('/api/ir/apply').then(render);
@@ -752,6 +787,10 @@ const char *settingItemTitle(SettingItem item) {
     case SettingItem::Fan: return "FAN";
     case SettingItem::Swing: return "SWING";
     case SettingItem::Light: return "LIGHT";
+    case SettingItem::DayActive: return "D-ACT";
+    case SettingItem::DayIdle: return "D-IDLE";
+    case SettingItem::NightActive: return "N-ACT";
+    case SettingItem::NightIdle: return "N-IDLE";
     default: return "SET";
   }
 }
@@ -795,6 +834,27 @@ uint8_t normalizedBacklightBrightness(uint8_t value) {
   return constrain(value, LCD_BACKLIGHT_MIN_BRIGHTNESS, LCD_BACKLIGHT_MAX_BRIGHTNESS);
 }
 
+uint8_t &settingBrightness(LcdSettings &settings, SettingItem item) {
+  switch (item) {
+    case SettingItem::DayIdle: return settings.brightness.idle;
+    case SettingItem::NightActive: return settings.night.active;
+    case SettingItem::NightIdle: return settings.night.idle;
+    default: return settings.brightness.active;
+  }
+}
+
+bool sameLcdBrightness(const LcdSettings &a, const LcdSettings &b) {
+  return a.brightness.active == b.brightness.active && a.brightness.idle == b.brightness.idle &&
+         a.night.active == b.night.active && a.night.idle == b.night.idle;
+}
+
+bool isLcdNight() {
+  const time_t now = time(nullptr);
+  struct tm tmNow;
+  if (now <= 100000 || !localtime_r(&now, &tmNow)) return false;
+  return lcdNightAtMinute(tmNow.tm_hour * 60 + tmNow.tm_min, lcdSettings);
+}
+
 uint16_t backlightDuty(uint8_t brightness, bool on) {
   if (!on) return LCD_BACKLIGHT_ACTIVE_LOW ? LCD_BACKLIGHT_PWM_MAX : 0;
   const uint16_t onDuty = (static_cast<uint32_t>(normalizedBacklightBrightness(brightness)) * LCD_BACKLIGHT_PWM_MAX + 50) / 100;
@@ -812,28 +872,23 @@ void writeBacklightOutput(uint8_t brightness, bool on) {
 }
 
 void applyBacklightOutput() {
-  writeBacklightOutput(backlightBrightness, backlightOn);
-}
-
-void setBacklight(bool on) {
-  backlightOn = on;
-  applyBacklightOutput();
+  currentBacklightBrightness = backlightAwake && backlightPreviewActive
+                                  ? backlightPreviewBrightness
+                                  : lcdBrightnessForState(lcdSettings, isLcdNight(), backlightAwake, air.power);
+  backlightOn = currentBacklightBrightness > 0;
+  writeBacklightOutput(currentBacklightBrightness, backlightOn);
 }
 
 void previewBacklightBrightness(uint8_t brightness) {
-  writeBacklightOutput(normalizedBacklightBrightness(brightness), true);
-}
-
-void setBacklightBrightness(uint8_t brightness) {
-  backlightBrightness = normalizedBacklightBrightness(brightness);
+  backlightPreviewBrightness = normalizedBacklightBrightness(brightness);
+  backlightPreviewActive = true;
   applyBacklightOutput();
-  displayDirty = true;
 }
 
 bool parseBacklightBrightness(String value, uint8_t &brightness) {
   value.trim();
-  if (!value.length()) return false;
-  for (uint8_t i = 0; i < value.length(); i++) {
+  if (!value.length() || value.length() > 3) return false;
+  for (size_t i = 0; i < value.length(); i++) {
     if (!isDigit(value[i])) return false;
   }
   const int parsed = value.toInt();
@@ -843,9 +898,52 @@ bool parseBacklightBrightness(String value, uint8_t &brightness) {
 }
 
 void noteActivity() {
-  lastWebActivityMs = millis();
-  setBacklight(true);
+  lastActivityMs = millis();
+  backlightAwake = true;
+  backlightPreviewActive = false;
+  applyBacklightOutput();
   displayDirty = true;
+}
+
+bool parseLcdTime(String value, uint16_t &minuteOfDay) {
+  value.trim();
+  if (value.length() != 5 || value[2] != ':' ||
+      !isDigit(value[0]) || !isDigit(value[1]) || !isDigit(value[3]) || !isDigit(value[4])) return false;
+  const int hour = value.substring(0, 2).toInt();
+  const int minute = value.substring(3).toInt();
+  if (hour > 23 || minute > 59) return false;
+  minuteOfDay = hour * 60 + minute;
+  return true;
+}
+
+String lcdTimeString(uint16_t minuteOfDay) {
+  char buf[6];
+  snprintf(buf, sizeof(buf), "%02u:%02u", minuteOfDay / 60, minuteOfDay % 60);
+  return String(buf);
+}
+
+bool validateLcdConfig(JsonVariantConst lcd, String &error) {
+  using namespace SerialConfigRules;
+  return object(lcd, "lcd", error) &&
+         object(lcd["brightness"], "lcd.brightness", error) &&
+         object(lcd["night"], "lcd.night", error) &&
+         integer(lcd["brightness"]["active"], "lcd.brightness.active", 0, 100, error) &&
+         integer(lcd["brightness"]["idle"], "lcd.brightness.idle", 0, 100, error) &&
+         integer(lcd["night"]["active"], "lcd.night.active", 0, 100, error) &&
+         integer(lcd["night"]["idle"], "lcd.night.idle", 0, 100, error) &&
+         SerialConfigRules::time(lcd["night"]["start"], "lcd.night.start", error) &&
+         SerialConfigRules::time(lcd["night"]["end"], "lcd.night.end", error);
+}
+
+void writeLcdSettings(JsonObject lcd) {
+  JsonObject brightness = lcd["brightness"].to<JsonObject>();
+  brightness["active"] = lcdSettings.brightness.active;
+  brightness["idle"] = lcdSettings.brightness.idle;
+  JsonObject night = lcd["night"].to<JsonObject>();
+  night["start"] = lcdTimeString(lcdSettings.nightStart);
+  night["end"] = lcdTimeString(lcdSettings.nightEnd);
+  night["active"] = lcdSettings.night.active;
+  night["idle"] = lcdSettings.night.idle;
 }
 
 bool lcdNoticeActive() {
@@ -1086,10 +1184,13 @@ bool normalizeConfig() {
   changed = normalizeSleepPresetProfile(weekendCoolPreset, capabilities) || changed;
   changed = normalizeSleepPresetProfile(weekendHeatPreset, capabilities) || changed;
 
-  const uint8_t normalizedBrightness = normalizedBacklightBrightness(backlightBrightness);
-  if (normalizedBrightness != backlightBrightness) {
-    backlightBrightness = normalizedBrightness;
-    changed = true;
+  for (SettingItem item : {SettingItem::DayActive, SettingItem::DayIdle, SettingItem::NightActive, SettingItem::NightIdle}) {
+    uint8_t &brightness = settingBrightness(lcdSettings, item);
+    const uint8_t normalized = normalizedBacklightBrightness(brightness);
+    if (normalized != brightness) {
+      brightness = normalized;
+      changed = true;
+    }
   }
 
   return changed;
@@ -1135,8 +1236,7 @@ bool saveConfigFile() {
   ir["protocol"] = acProtocol;
   ir["model"] = acModel;
 
-  JsonObject lcd = doc["lcd"].to<JsonObject>();
-  lcd["backlightBrightness"] = backlightBrightness;
+  writeLcdSettings(doc["lcd"].to<JsonObject>());
 
   JsonObject preset = doc["preset"].to<JsonObject>();
   JsonObject weekday = preset["weekday"].to<JsonObject>();
@@ -1261,7 +1361,7 @@ void resetConfigBackedValues() {
   air = AirState{};
   acProtocol = DEFAULT_AC_PROTOCOL;
   acModel = DEFAULT_AC_MODEL;
-  setBacklightBrightness(DEFAULT_LCD_BACKLIGHT_BRIGHTNESS);
+  lcdSettings = LcdSettings{};
   weekdayCoolPreset = SleepPresetProfile{DEFAULT_SLEEP_START_TEMP, DEFAULT_WEEKDAY_SLEEP_HOUR, DEFAULT_WEEKDAY_SLEEP_MINUTE, DEFAULT_SLEEP_TARGET_TEMP};
   weekdayHeatPreset = SleepPresetProfile{DEFAULT_SLEEP_START_TEMP, DEFAULT_WEEKDAY_SLEEP_HOUR, DEFAULT_WEEKDAY_SLEEP_MINUTE, DEFAULT_SLEEP_TARGET_TEMP};
   weekendCoolPreset = SleepPresetProfile{DEFAULT_SLEEP_START_TEMP, DEFAULT_WEEKEND_SLEEP_HOUR, DEFAULT_WEEKEND_SLEEP_MINUTE, DEFAULT_SLEEP_TARGET_TEMP};
@@ -1311,6 +1411,7 @@ void loadConfigFile(bool recoverFiles = true) {
     return;
   }
 
+  if (!validateLcdConfig(doc["lcd"], configError)) return;
   resetConfigBackedValues();
 
   JsonVariant deviceIdValue = doc["id"];
@@ -1335,16 +1436,13 @@ void loadConfigFile(bool recoverFiles = true) {
   if (displayLightValue.isNull()) displayLightValue = doc["state"]["light"];
   if (!displayLightValue.isNull()) air.displayLight = displayLightValue.as<bool>();
 
-  JsonVariant backlightBrightnessValue = doc["lcd"]["backlightBrightness"];
-  if (backlightBrightnessValue.isNull()) backlightBrightnessValue = doc["lcd"]["brightness"];
-  if (backlightBrightnessValue.isNull()) backlightBrightnessValue = doc["device"]["backlightBrightness"];
-  if (backlightBrightnessValue.isNull()) backlightBrightnessValue = doc["backlightBrightness"];
-  if (!backlightBrightnessValue.isNull()) {
-    uint8_t parsedBrightness;
-    if (parseBacklightBrightness(backlightBrightnessValue.as<String>(), parsedBrightness)) {
-      setBacklightBrightness(parsedBrightness);
-    }
-  }
+  lcdSettings.brightness.active = doc["lcd"]["brightness"]["active"] | lcdSettings.brightness.active;
+  lcdSettings.brightness.idle = doc["lcd"]["brightness"]["idle"] | lcdSettings.brightness.idle;
+  lcdSettings.night.active = doc["lcd"]["night"]["active"] | lcdSettings.night.active;
+  lcdSettings.night.idle = doc["lcd"]["night"]["idle"] | lcdSettings.night.idle;
+  if (!doc["lcd"]["night"]["start"].isNull()) parseLcdTime(doc["lcd"]["night"]["start"].as<String>(), lcdSettings.nightStart);
+  if (!doc["lcd"]["night"]["end"].isNull()) parseLcdTime(doc["lcd"]["night"]["end"].as<String>(), lcdSettings.nightEnd);
+  applyBacklightOutput();
 
   JsonVariant protocolValue = doc["ir"]["protocol"];
   if (!protocolValue.isNull()) acProtocol = protocolValue.as<String>();
@@ -1960,6 +2058,7 @@ void appendIrRxEventJson(String &json, const IrRxEvent &event, bool includeState
 }
 
 String stateJson() {
+  applyBacklightOutput();
   const AcCapabilities capabilities = currentCapabilities();
   String json;
   json.reserve(2200);
@@ -1991,8 +2090,8 @@ String stateJson() {
   json += millis() / 1000;
   json += ",\"backlight\":";
   json += backlightOn ? "true" : "false";
-  json += ",\"backlightBrightness\":";
-  json += backlightBrightness;
+  json += ",\"currentBacklightBrightness\":";
+  json += currentBacklightBrightness;
   json += ",\"settingsMode\":";
   json += settingsMode ? "true" : "false";
   json += ",\"mdns\":{\"ready\":";
@@ -2003,6 +2102,12 @@ String stateJson() {
   json += jsonEscape(mdnsHostname);
   json += ".local/\"}";
   json += "}";
+  json += ",\"lcd\":";
+  JsonDocument lcdDoc;
+  writeLcdSettings(lcdDoc.to<JsonObject>());
+  String lcdJson;
+  serializeJson(lcdDoc, lcdJson);
+  json += lcdJson;
   json += ",\"espnow\":{\"ready\":";
   json += espNowReady ? "true" : "false";
   json += ",\"channel\":";
@@ -2613,6 +2718,31 @@ void handleConfig() {
   bool wifiChanged = false;
   bool irChanged = false;
   bool backlightChanged = false;
+  LcdSettings nextLcdSettings = lcdSettings;
+  const char *brightnessArgs[] = {"dayActive", "dayIdle", "nightActive", "nightIdle"};
+  const SettingItem brightnessItems[] = {SettingItem::DayActive, SettingItem::DayIdle, SettingItem::NightActive, SettingItem::NightIdle};
+  for (uint8_t i = 0; i < 4; i++) {
+    if (!server.hasArg(brightnessArgs[i])) continue;
+    if (!parseBacklightBrightness(server.arg(brightnessArgs[i]), settingBrightness(nextLcdSettings, brightnessItems[i]))) {
+      sendError(400, String(brightnessArgs[i]) + " must be an integer from 0 to 100");
+      return;
+    }
+    backlightChanged = true;
+  }
+  if (server.hasArg("nightStart")) {
+    if (!parseLcdTime(server.arg("nightStart"), nextLcdSettings.nightStart)) {
+      sendError(400, "nightStart must use HH:MM (00:00-23:59)");
+      return;
+    }
+    backlightChanged = true;
+  }
+  if (server.hasArg("nightEnd")) {
+    if (!parseLcdTime(server.arg("nightEnd"), nextLcdSettings.nightEnd)) {
+      sendError(400, "nightEnd must use HH:MM (00:00-23:59)");
+      return;
+    }
+    backlightChanged = true;
+  }
   String nextProtocol = acProtocol;
   int16_t nextModel = acModel;
   if (server.hasArg("protocol")) {
@@ -2650,16 +2780,8 @@ void handleConfig() {
     wifiPassword = server.arg("password");
     wifiChanged = true;
   }
-  if (server.hasArg("brightness") || server.hasArg("backlightBrightness") || server.hasArg("lcdBrightness")) {
-    const String arg = server.hasArg("brightness") ? server.arg("brightness") : (server.hasArg("backlightBrightness") ? server.arg("backlightBrightness") : server.arg("lcdBrightness"));
-    uint8_t brightness;
-    if (!parseBacklightBrightness(arg, brightness)) {
-      sendError(400, "Backlight brightness out of range");
-      return;
-    }
-    setBacklightBrightness(brightness);
-    backlightChanged = true;
-  }
+  lcdSettings = nextLcdSettings;
+  applyBacklightOutput();
   if (wifiChanged) wifiRestartRequired = true;
   normalizeConfig();
   saveConfig();
@@ -2755,6 +2877,11 @@ void handleConfigFileSave() {
     return;
   }
 
+  String lcdError;
+  if (!validateLcdConfig(doc["lcd"], lcdError)) {
+    sendError(400, lcdError);
+    return;
+  }
   const String oldSsid = wifiSsid;
   const String oldPassword = wifiPassword;
   configSavePending = false;
@@ -2845,7 +2972,7 @@ void handleIrApply() {
 
 void handleHelp() {
   noteActivity();
-  sendApi(F("{\"ok\":true,\"configFile\":\"/config.json\",\"endpoints\":[\"/api/state\",\"/api/protocols\",\"/api/control?power=on&mode=cool&temp=26&fan=auto&swing=off&light=on\",\"/api/power?value=toggle\",\"/api/temp?delta=1\",\"/api/mode?value=heat\",\"/api/fan?value=5\",\"/api/swing?value=toggle\",\"/api/light?value=toggle\",\"/api/preset?wdCoolTemp=25&wdCoolTime=07:50&weCoolTarget=27\",\"/api/preset/run?kind=weekday\",\"/api/preset/run?kind=weekend\",\"/api/preset/cancel\",\"/api/send\",\"/api/ir\",\"/api/ir/apply\",\"/api/config?protocol=KELVINATOR&model=1\",\"/api/config?brightness=30\",\"/api/config?ssid=YOUR_WIFI&password=YOUR_PASSWORD\",\"GET /api/config-file\",\"POST /api/config-file\",\"POST /api/restart\",\"/api/reload-config\"]}"));
+  sendApi(F("{\"ok\":true,\"configFile\":\"/config.json\",\"endpoints\":[\"/api/state\",\"/api/protocols\",\"/api/control?power=on&mode=cool&temp=26&fan=auto&swing=off&light=on\",\"/api/power?value=toggle\",\"/api/temp?delta=1\",\"/api/mode?value=heat\",\"/api/fan?value=5\",\"/api/swing?value=toggle\",\"/api/light?value=toggle\",\"/api/preset?wdCoolTemp=25&wdCoolTime=07:50&weCoolTarget=27\",\"/api/preset/run?kind=weekday\",\"/api/preset/run?kind=weekend\",\"/api/preset/cancel\",\"/api/send\",\"/api/ir\",\"/api/ir/apply\",\"/api/config?protocol=KELVINATOR&model=1\",\"/api/config?dayActive=45&dayIdle=10&nightActive=35&nightIdle=0&nightStart=23:00&nightEnd=07:55\",\"/api/config?ssid=YOUR_WIFI&password=YOUR_PASSWORD\",\"GET /api/config-file\",\"POST /api/config-file\",\"POST /api/restart\",\"/api/reload-config\"]}"));
 }
 
 void handleNotFound() {
@@ -2961,7 +3088,7 @@ void drawTopBar(const char *leftText) {
   if (leftText && leftText[0]) {
     u8g2.drawStr(0, 8, leftText);
   } else if (hasTime) {
-    strftime(buf, sizeof(buf), "%m-%d %H:%M", &tmNow);
+    formatLcdDateTime(buf, sizeof(buf), tmNow);
     u8g2.drawStr(0, 8, buf);
   } else {
     u8g2.drawStr(0, 8, apMode ? "AP MODE" : "TIME --:--");
@@ -2986,7 +3113,7 @@ void drawSettingsDisplay() {
   u8g2.setDrawColor(0);
   u8g2.drawStr(3, 22, settingItemTitle(item));
   u8g2.setDrawColor(1);
-  if (!sameAirState(editAir, air) || editBacklightBrightness != backlightBrightness) u8g2.drawStr(48, 22, "EDIT");
+  if (!sameAirState(editAir, air) || !sameLcdBrightness(editLcdSettings, lcdSettings)) u8g2.drawStr(48, 22, "EDIT");
   drawSettingProgress(settingPosition, settingCount);
 
   switch (item) {
@@ -3026,13 +3153,18 @@ void drawSettingsDisplay() {
       u8g2.setFont(u8g2_font_6x12_tf);
       u8g2.drawStr(54, 42, editAir.displayLight ? "ON" : "OFF");
       break;
-    case SettingItem::Backlight:
+    case SettingItem::DayActive:
+    case SettingItem::DayIdle:
+    case SettingItem::NightActive:
+    case SettingItem::NightIdle: {
+      const uint8_t brightness = settingBrightness(editLcdSettings, item);
       u8g2.drawFrame(13, 29, 46, 10);
-      u8g2.drawBox(15, 31, map(editBacklightBrightness, LCD_BACKLIGHT_MIN_BRIGHTNESS, LCD_BACKLIGHT_MAX_BRIGHTNESS, 1, 42), 6);
+      if (brightness) u8g2.drawBox(15, 31, map(brightness, LCD_BACKLIGHT_MIN_BRIGHTNESS, LCD_BACKLIGHT_MAX_BRIGHTNESS, 0, 42), 6);
       u8g2.setFont(u8g2_font_6x12_tf);
-      snprintf(buf, sizeof(buf), "%u%%", editBacklightBrightness);
+      snprintf(buf, sizeof(buf), "%u%%", brightness);
       u8g2.drawStr(70, 42, buf);
       break;
+    }
     default:
       break;
   }
@@ -3104,8 +3236,16 @@ void drawDisplay() {
 }
 
 void refreshBacklight() {
-  if (backlightOn && millis() - lastWebActivityMs > BACKLIGHT_IDLE_MS) {
-    setBacklight(false);
+  const uint32_t now = millis();
+  bool changed = false;
+  if (backlightAwake && now - lastActivityMs >= BACKLIGHT_IDLE_MS) {
+    backlightAwake = false;
+    backlightPreviewActive = false;
+    changed = true;
+  }
+  if (changed || displayDirty || now - lastBacklightRefreshMs >= DISPLAY_REFRESH_MS) {
+    applyBacklightOutput();
+    lastBacklightRefreshMs = now;
   }
 }
 
@@ -3119,11 +3259,12 @@ void stepDraftTemp(int8_t direction) {
 }
 
 void stepDraftBacklight(int8_t direction) {
-  int value = editBacklightBrightness + (direction > 0 ? 5 : -5);
+  uint8_t &brightness = settingBrightness(editLcdSettings, currentSettingItem());
+  int value = brightness + (direction > 0 ? 5 : -5);
   if (value > LCD_BACKLIGHT_MAX_BRIGHTNESS) value = LCD_BACKLIGHT_MIN_BRIGHTNESS;
   if (value < LCD_BACKLIGHT_MIN_BRIGHTNESS) value = LCD_BACKLIGHT_MAX_BRIGHTNESS;
-  editBacklightBrightness = static_cast<uint8_t>(value);
-  previewBacklightBrightness(editBacklightBrightness);
+  brightness = static_cast<uint8_t>(value);
+  previewBacklightBrightness(brightness);
 }
 
 void stepDraftSetting(int8_t direction) {
@@ -3143,7 +3284,10 @@ void stepDraftSetting(int8_t direction) {
     case SettingItem::Light:
       editAir.displayLight = !editAir.displayLight;
       break;
-    case SettingItem::Backlight:
+    case SettingItem::DayActive:
+    case SettingItem::DayIdle:
+    case SettingItem::NightActive:
+    case SettingItem::NightIdle:
       stepDraftBacklight(direction);
       break;
     default:
@@ -3153,7 +3297,7 @@ void stepDraftSetting(int8_t direction) {
 
 void enterSettingsMode() {
   editAir = air;
-  editBacklightBrightness = backlightBrightness;
+  editLcdSettings = lcdSettings;
   settingsIndex = 0;
   settingsMode = true;
   noteActivity();
@@ -3163,7 +3307,7 @@ void enterSettingsMode() {
 
 void commitSettingsMode() {
   air = editAir;
-  setBacklightBrightness(editBacklightBrightness);
+  lcdSettings = editLcdSettings;
   normalizeConfig();
   settingsMode = false;
   saveState();
@@ -3365,7 +3509,7 @@ bool validateSerialConfig(const String &content, String &error) {
     if (!object(root[key], key, error)) return false;
   if (!text(root["wifi"]["ssid"], "wifi.ssid", 32, error) ||
       !text(root["wifi"]["password"], "wifi.password", 64, error) ||
-      !integer(root["lcd"]["backlightBrightness"], "lcd.backlightBrightness", 0, 100, error) ||
+      !validateLcdConfig(root["lcd"], error) ||
       !integer(root["ir"]["model"], "ir.model", 0, INT16_MAX, error)) return false;
   String protocol = root["ir"]["protocol"] | DEFAULT_AC_PROTOCOL;
   protocol.toUpperCase();
@@ -3415,8 +3559,7 @@ void setup() {
   button2.attachClick(handleButton2Click);
   button2.attachLongPressStart(handleButton2LongPress);
   digitalWrite(PIN_LED, LOW);
-  setBacklight(true);
-  lastWebActivityMs = millis();
+  noteActivity();
 
   Serial.setRxBufferSize(2048);
   Serial.begin(115200);
