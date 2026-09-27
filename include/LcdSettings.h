@@ -41,6 +41,6 @@ inline const char *lcdDaySuffix(uint8_t day) {
 
 inline void formatLcdDateTime(char *buffer, size_t size, const struct tm &localTime) {
   constexpr const char *months[] = {"Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"};
-  snprintf(buffer, size, "%02d:%02d  %s,%d%s", localTime.tm_hour, localTime.tm_min,
+  snprintf(buffer, size, "%02d:%02d %s,%d%s", localTime.tm_hour, localTime.tm_min,
            months[localTime.tm_mon], localTime.tm_mday, lcdDaySuffix(localTime.tm_mday));
 }
