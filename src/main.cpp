@@ -15,6 +15,7 @@
 #include <WebServer.h>
 #include <WiFi.h>
 #include <ESPmDNS.h>
+#include <driver/gpio.h>
 #include <esp_now.h>
 #include <esp_wifi.h>
 #include <time.h>
@@ -1488,7 +1489,23 @@ void exitPresetModeForPowerOverride() {
   showLcdNotice("PRESET EXIT", LcdNoticeKind::Info);
 }
 
+void holdIrOutputOff() {
+  // RMT teardown disables GPIO output. Restore push-pull GPIO control and
+  // remove the pull-up left by IRsend::begin() so the driver stays off.
+  const gpio_num_t pin = static_cast<gpio_num_t>(PIN_IR_OUT);
+  ESP_ERROR_CHECK(gpio_set_level(pin, 0));
+  const gpio_config_t config = {
+      .pin_bit_mask = 1ULL << PIN_IR_OUT,
+      .mode = GPIO_MODE_OUTPUT,
+      .pull_up_en = GPIO_PULLUP_DISABLE,
+      .pull_down_en = GPIO_PULLDOWN_DISABLE,
+      .intr_type = GPIO_INTR_DISABLE,
+  };
+  ESP_ERROR_CHECK(gpio_config(&config));
+}
+
 bool sendCurrentAc() {
+  holdIrOutputOff();
   String proto = acProtocol;
   proto.toUpperCase();
   const decode_type_t protocol = strToDecodeType(proto.c_str());
@@ -1518,7 +1535,10 @@ bool sendCurrentAc() {
   ac.next.sleep = -1;
   ac.next.clock = -1;
 
-  if (!ac.sendAc()) {
+  const bool sent = ac.sendAc();
+  // sendAc() has now destroyed its temporary transmitter and released RMT.
+  holdIrOutputOff();
+  if (!sent) {
     lastIrError = "IR send failed for protocol: " + acProtocol;
     showLcdNotice("IR SEND FAIL", LcdNoticeKind::Error);
     return false;
@@ -3546,6 +3566,7 @@ bool validateSerialConfig(const String &content, String &error) {
 }
 
 void setup() {
+  holdIrOutputOff();
   pinMode(PIN_LCD_BL, OUTPUT);
   backlightPwmReady = ledcAttach(PIN_LCD_BL, LCD_BACKLIGHT_PWM_HZ, LCD_BACKLIGHT_PWM_BITS);
   pinMode(PIN_LED, OUTPUT);

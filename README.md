@@ -19,6 +19,27 @@ DIY ESP32-C3 air-conditioner IR remote with a 128x64 ST7567 LCD, web control, an
 
 The LCD is driven as an ST7567 128x64 display with U8g2 software SPI. Backlight is PWM dimmed on `LCD_BL`, treated as active-low because the schematic uses a P-channel MOSFET high-side switch. Each saved brightness is `0`-`100`; `0` turns the backlight off.
 
+## IR Transmitter
+
+`IR_OUT` is active-high. GPIO1 drives the SS8050 transistor Q2 through R14
+(`1kΩ`), with R15 (`36kΩ`) pulling its base to ground. The IR LED is powered
+from the 3.3V rail through R8 (`10Ω`). Firmware holds GPIO1 low as a push-pull
+output with both internal pulls disabled, starting at the first step of
+`setup()` and restoring that state after every send attempt. This also applies
+when a protocol is rejected or sending fails.
+
+To check the hardware after updating:
+
+- At startup and after repeated commands, the IR LED should stay dark between
+  transmissions. GPIO1 and Q2's base should be close to 0V while idle.
+- Measure the idle voltage across R8. LED current is `I = V_R8 / 10Ω`; for
+  example, `10mV` means `1mA`. A phone camera cannot determine LED current.
+- If range remains poor with the idle current eliminated, check the 3.3V supply
+  and transmit pulses, then compare with a known-good IR LED. Use an
+  oscilloscope to measure transmit current; a multimeter averages the pulses.
+  The BOM does not specify the emitter's exact model, so its continuous and
+  pulsed current limits must be checked against the actual part's datasheet.
+
 ## LCD And Buttons
 
 Normal mode:
