@@ -151,15 +151,18 @@ a lowercase DNS-safe label. For example, `IRStation-01` is available at
 editor reloads the mDNS responder immediately. Name resolution still depends on
 mDNS/Bonjour support on the client device and local network.
 
-The web UI is split into **Daily** and **Advanced** views. Daily contains the
-normal A/C controls and sleep presets. Advanced contains the A/C protocol and
+The **Remote** view provides the A/C controls. Drag the dial or use the plus
+and minus buttons to set the temperature. In Cool or Heat mode, choose
+**Workday** or **Weekend** to run a sleep preset. Select **Edit** to change
+the preset temperatures and times.
+
+**Settings** contains the A/C protocol and
 remote profile, four LCD brightness controls and night times, IR receiver/learning, Wi-Fi setup, a collapsible
 `/config.json` editor, and debug messages. The config editor validates JSON in
 the browser and again on the device, then saves and hot-loads supported settings.
 Wi-Fi changes are marked as requiring a restart, and the editor includes a
-device restart button. The selected view is stored in the browser, so refreshing
-the page returns to the same view; a browser with no saved selection starts on
-Daily.
+device restart button. The browser remembers the selected view and opens
+**Remote** on the first visit.
 
 `id` is this receiver's ESP-NOW identity. ESP-NOW commands are JSON messages addressed with `to`, for example `{"to":"irstation-01","uid":"unique-id","cmd":"power","chk":"CRC32"}`. Use `"to":"all"` to broadcast to every receiver. Supported `cmd` values are `power`, `t_up`, `t_down`, `swing`, `light`, `weekday`, and `weekend`. `t_up` and `t_down` adjust the temperature by 1 C within the current protocol's limits, `swing` and `light` toggle their corresponding switches, and the latter two preset commands start the matching sleep preset. The `power`, `weekday`, and `weekend` commands may include `"dat":{"temp":24}` to set an integer temperature within the current protocol's limits as part of the same command; an absent or invalid value is ignored. `chk` is required and is the uppercase CRC32 of canonical JSON with top-level `chk` omitted. Repeated messages with the same `uid` are ignored after the first handled command.
 
