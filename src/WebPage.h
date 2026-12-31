@@ -35,8 +35,8 @@ nav svg,button svg{width:18px;height:18px}
 nav .active{background:white;color:var(--blue);box-shadow:0 1px 5px #142c5520}
 main{padding:32px 0}
 .page{display:none}
-.page.active,.advancedGrid,.controls,.presetConfig,.backlightGrid,.nightTimes,.form,.configActions{display:grid;gap:18px}
-#dailyPage,.advancedGrid,.nightTimes,.presetConfig{grid-template-columns:repeat(2,minmax(0,1fr))}
+.page.active,.advancedGrid,.controls,.backlightGrid,.nightTimes,.form,.configActions{display:grid;gap:18px}
+#dailyPage,.advancedGrid,.nightTimes{grid-template-columns:repeat(2,minmax(0,1fr))}
 .controls{gap:0;align-content:space-between}
 .panel{min-width:0;background:white;border:1px solid var(--line);box-shadow:0 4px 14px #20386606;border-radius:22px;padding:24px}
 .wide{grid-column:1/-1}
@@ -73,7 +73,21 @@ sup{font-size:.36em;vertical-align:top;display:inline-block;margin-top:.48em;let
 .muted,.foot,.configStatus{font-size:13px;color:var(--dim);overflow-wrap:anywhere}
 .foot{justify-content:center;gap:8px 22px;margin-top:22px}
 #irPanel .foot{justify-content:start;margin:0}
-.presetConfig{margin:16px 0}
+.presetConfig{margin:12px 0}
+.profileTabs{display:flex;gap:18px;flex-wrap:wrap;margin-top:16px}
+.profileTabs .seg{flex:1;margin:0;gap:4px}
+.profileTabs button{min-width:68px}
+.presetStep{display:grid;grid-template-columns:1.7fr 1fr 1fr 44px;gap:8px;align-items:end;margin-top:10px}
+.presetStep+.presetStep label{font-size:0}
+.presetStep+.presetStep input,.presetStep+.presetStep select{margin-top:0}
+.presetStep label{font-size:13px;color:var(--dim);min-width:0}
+.presetStep input,.presetStep select{height:44px;padding:6px;color:var(--ink)}
+.presetStep button{font-size:20px;padding:0}
+.addStep{color:var(--blue);margin-top:12px}
+.preview{font-size:14px;font-variant-numeric:tabular-nums;color:var(--ink);margin-top:12px;display:flex;flex-wrap:wrap;gap:6px 14px}
+.preview span+span:before{content:"→";color:var(--dim);margin-right:12px}
+#firmwareForm input{margin:0}
+#firmwareProgress{width:100%;margin-top:14px}
 .presetProfile,[data-backlight]{background:#f6f8fc;padding:14px;border-radius:14px;min-width:0}
 .inputs{display:flex;gap:8px;margin-top:8px}
 .inputs label{flex:1;min-width:0;font-size:13px;color:var(--dim)}
@@ -97,13 +111,23 @@ pre{max-height:300px}
 @media(max-width:720px){
  .top{height:auto;padding:14px 0;grid-template-columns:1fr auto}
  nav{grid-area:2/1/3/3}nav button{flex:1;padding:8px}
- main{padding:14px 0}.page.active,.advancedGrid,.presetConfig,.form{grid-template-columns:minmax(0,1fr)!important;gap:12px}
+ main{padding:14px 0}.page.active,.advancedGrid,.form{grid-template-columns:minmax(0,1fr)!important;gap:12px}
  .dial{width:min(100%,265px);margin:0 auto}.reading{font-size:13px}.degrees{font-size:clamp(48px,15vw,62px)}
  .adjust{margin-top:3px}.controls>div+div{padding-top:14px;margin-top:14px}
  .seg{margin-top:10px}.seg button{font-size:13px}.sleepActions{flex-basis:100%}.sleepActions button{flex:auto}
  .configHead{align-items:start;flex-direction:column}.foot{font-size:12px}
  [data-backlight]{padding:9px}.step{gap:4px}.step button{padding:8px 11px}
  .row .label{font-size:15px}
+}
+@media(max-width:490px){
+ .profileTabs{gap:8px;display:grid;grid-template-columns:1fr}
+ .presetStep{grid-template-columns:minmax(0,1fr) 68px 58px 36px;gap:5px}
+ .presetStep input,.presetStep select{font-size:14px;padding:4px}
+ .presetStep input::-webkit-inner-spin-button{display:none}
+}
+@media(max-width:360px){
+ .presetStep{grid-template-columns:1fr 1fr 40px}
+ .presetStep label:first-child{grid-column:1/-1}
 }
 @media(max-width:375px){.panel{padding:13px}.backlightGrid,.configActions{grid-template-columns:1fr}.presetProfile{padding:9px}.inputs{gap:4px}}
 </style>
@@ -150,9 +174,14 @@ pre{max-height:300px}
  <div class="panel wide" id="presetPanel">
   <div class="row sleepHead">
    <div class="row"><svg class="moon" viewBox="0 0 24 24"><path d="M20 15A9 9 0 0 1 9 4a9 9 0 1 0 11 11ZM17 3v6m-3-3h6"/></svg><div><div class="label">Sleep presets</div><div class="muted" id="presetNote"></div></div></div>
-   <div class="sleepActions"><button id="runWeekday">Workday</button><button id="runWeekend">Weekend</button><button id="cancelPreset" hidden>Cancel</button><button id="editPreset" aria-controls="profiles" aria-expanded="false"><svg viewBox="0 0 24 24"><path d="m4 16 13-13 4 4-13 13-5 1zM14 6l4 4"/></svg>Edit</button></div>
+   <div class="sleepActions"><button id="runWeekday">Workday</button><button id="runWeekend">Weekend</button><button id="cancelPreset" hidden>Cancel</button><button disabled id="editPreset" aria-controls="profiles" aria-expanded="false"><svg viewBox="0 0 24 24"><path d="m4 16 13-13 4 4-13 13-5 1zM14 6l4 4"/></svg>Edit</button></div>
   </div>
-  <form id="profiles" hidden>
+  <form id="profiles" hidden novalidate>
+   <div class="profileTabs">
+    <div class="seg" id="presetDay"><button type="button" data-v="wd">Workday</button><button type="button" data-v="we">Weekend</button></div>
+    <div class="seg" id="presetMode"><button type="button" data-v="Cool">Cool</button><button type="button" data-v="Heat">Heat</button></div>
+   </div>
+   <datalist id="presetMinutes"><option value="15"><option value="30"><option value="45"><option value="60"><option value="90"><option value="120"></datalist>
    <div class="presetConfig"></div>
    <div class="row"><span class="muted">Set start to 0 to keep the current temperature.</span><button class="primary" id="savePreset">Save</button></div>
   </form>
@@ -172,6 +201,16 @@ pre{max-height:300px}
       <div class="panel wide" id="irPanel"><div class="label">IR receiver</div><div class="foot"><span id="irrx">No signal</span></div><button id="applyIr" style="margin-top:8px">Apply learned state</button></div>
       <div class="panel wide" id="wifiPanel"><div class="label">Wi-Fi setup</div><div class="form"><input id="ssid" placeholder="SSID"><input id="password" type="password" placeholder="Password"><button id="saveWifi">Save</button></div><div class="muted" id="wifiNote"></div></div>
       <div class="panel wide" id="configFilePanel"><div class="configHead"><div><div class="label">Configuration file</div><div class="muted" style="margin-top:0">Directly edit /config.json. Saving validates and hot-loads supported settings.</div></div><button id="toggleConfigFile">Edit config.json</button></div><div class="configEditor" id="configEditorWrap" hidden><textarea id="configEditor" aria-label="config.json editor" spellcheck="false"></textarea><div class="configStatus" id="configStatus">Not loaded</div><div class="configActions"><button id="formatConfig">Check & format</button><button id="reloadConfigFile">Reload file</button><button id="saveConfigFile">Save & hot-load</button><button id="restartDevice">Restart device</button></div></div></div>
+      <details class="panel wide" id="firmwarePanel">
+        <summary>Firmware update</summary>
+        <form class="form" id="firmwareForm">
+          <input id="firmwareFile" type="file" accept=".bin" aria-label="Firmware .bin" required>
+          <input id="otaPassword" type="password" placeholder="OTA password" aria-label="OTA password" autocomplete="off" maxlength="128" required>
+          <button class="primary">Update firmware</button>
+        </form>
+        <progress id="firmwareProgress" max="100" hidden></progress>
+        <div class="configStatus" id="firmwareStatus" role="status"></div>
+      </details>
       <div class="panel wide" id="debugPanel"><div class="label">ESP-NOW messages</div><pre class="debugMsgs" id="debugMsg">No ESP-NOW messages</pre></div>
     </div>
   </section>
@@ -211,7 +250,7 @@ function renderTemperature(c){
   const steps=maximum-minimum;
   byId('ticks').innerHTML=Array.from({length:steps+1},(_,i)=>
    '<path transform="rotate('+(260*i/(steps||1)-130)+' 150 150)" d="M150 40v7"/>').join('');
-  profiles.querySelectorAll('[type=number]').forEach(input=>{
+  profiles.querySelectorAll('[type=number]:not(.minutes)').forEach(input=>{
    input.min=input.id.endsWith('Temp')?0:minimum;
    input.max=maximum;
   });
@@ -255,25 +294,111 @@ scale.onkeydown=e=>{
  if(value>=minimum&&value<=maximum&&value!==state.temp)command('/api/temp?value='+value);
 };
 
-for(const [prefix,name] of Object.entries({wdCool:'Workday · Cool',wdHeat:'Workday · Heat',weCool:'Weekend · Cool',weHeat:'Weekend · Heat'})){
+const presetKeys=['wdCool','wdHeat','weCool','weHeat'];
+let presetDay='wd', presetMode='Cool', deviceTime='';
+for(const prefix of presetKeys){
  const weekend=prefix.startsWith('we');
- profiles.querySelector('.presetConfig').insertAdjacentHTML('beforeend',
-  '<div class="presetProfile"><div class="label">'+name+'</div><div class="inputs">'+
+ const panel=document.createElement('div');
+ panel.id=prefix;
+ panel.className='presetProfile';
+ panel.innerHTML='<div class="inputs">'+
   '<label>Start °C<input required type="number" id="'+prefix+'Temp"></label>'+
   '<label>'+(weekend?'Change at':'Off at')+'<input required type="time" id="'+prefix+'Time"></label>'+
-  (weekend?'<label>Target °C<input required type="number" id="'+prefix+'Target"></label>':'')+'</div></div>');
+  (weekend?'<label>Target °C<input required type="number" id="'+prefix+'Target"></label>':'')+'</div>'+
+  '<div class="steps"></div><button type="button" class="addStep">+ Add step</button><div class="preview"></div>';
+ profiles.querySelector('.presetConfig').append(panel);
+ panel.querySelector('.addStep').onclick=()=>{
+  const start=Number(byId(prefix+'Temp').value)||state.temp;
+  const temp=weekend?Number(byId(prefix+'Target').value):start+1;
+  const used=readSteps(prefix).map(s=>s.beforeEnd);
+  const beforeEnd=[30,60,90,120].find(minutes=>!used.includes(minutes));
+  addStep(panel,{beforeEnd,temp:Math.min(maximum,Math.max(minimum,temp))});
+  editProfile();
+ };
+}
+function selectProfile(prefix){
+ presetDay=prefix.slice(0,2);
+ presetMode=prefix.slice(2);
+ mark('#presetDay',presetDay);
+ mark('#presetMode',presetMode);
+ for(const key of presetKeys)byId(key).hidden=key!==prefix;
+ previewProfile();
+}
+byId('presetDay').querySelectorAll('button').forEach(b=>b.onclick=()=>selectProfile(b.dataset.v+presetMode));
+byId('presetMode').querySelectorAll('button').forEach(b=>b.onclick=()=>selectProfile(presetDay+b.dataset.v));
+function addStep(panel,step){
+ const list=panel.querySelector('.steps');
+ const row=document.createElement('div');
+ row.className='presetStep';
+ row.innerHTML='<label>Timing<select><option value="beforeEnd">Before '+(panel.id.startsWith('we')?'change':'off')+'</option><option value="afterStart">After start</option></select></label>'+
+  '<label>Minutes<input class="minutes" type="number" required min="1" max="1439" list="presetMinutes"></label>'+
+  '<label>°C<input class="stepTemp" type="number" required min="'+minimum+'" max="'+maximum+'"></label>'+
+  '<button type="button" aria-label="Remove step">×</button>';
+ row.querySelector('select').value='beforeEnd' in step?'beforeEnd':'afterStart';
+ row.querySelector('.minutes').value=step.beforeEnd??step.afterStart;
+ row.querySelector('.stepTemp').value=step.temp;
+ row.querySelector('button').onclick=()=>{row.remove();editProfile();};
+ list.append(row);
+ panel.querySelector('.addStep').hidden=list.children.length>=4;
+}
+function readSteps(prefix){
+ return Array.from(byId(prefix).querySelectorAll('.presetStep'),row=>({
+  [row.querySelector('select').value]:Number(row.querySelector('.minutes').value),
+  temp:Number(row.querySelector('.stepTemp').value)
+ }));
+}
+function editProfile(){
+ draft=true;
+ const panel=byId(presetDay+presetMode);
+ panel.querySelector('.addStep').hidden=panel.querySelector('.steps').children.length>=4;
+ previewProfile();
+}
+function previewProfile(){
+ const key=presetDay+presetMode, panel=byId(key);
+ const preview=panel.querySelector('.preview');
+ preview.replaceChildren();
+ const steps=readSteps(key);
+ if(!steps.length||!deviceTime||panel.querySelector(':invalid'))return;
+ const [h,m,s]=deviceTime.split('T')[1].split(':').map(Number);
+ const start=h*3600+m*60+s;
+ const [eh,em]=byId(key+'Time').value.split(':').map(Number);
+ let end=eh*3600+em*60;
+ if(end<=start)end+=86400;
+ const events=new Map();
+ for(const step of steps){
+  const t=step.beforeEnd?end-60*step.beforeEnd:start+60*step.afterStart;
+  if(t<end)events.set(t,step.temp+'°');
+ }
+ let initial=Number(byId(key+'Temp').value)?byId(key+'Temp').value+'°':'Current';
+ for(const t of [...events.keys()].sort((a,b)=>a-b)){
+  if(t<=start){initial=events.get(t);events.delete(t);}
+ }
+ events.set(start,initial);
+ events.set(end,presetDay==='wd'?'Off':byId(key+'Target').value+'°');
+ const pad=n=>String(n).padStart(2,'0');
+ for(const t of [...events.keys()].sort((a,b)=>a-b)){
+  const label=document.createElement('span');
+  label.textContent=(t===start?'Now':pad(Math.floor(t/3600)%24)+':'+pad(Math.floor(t/60)%60))+' · '+events.get(t);
+  preview.append(label);
+ }
 }
 function toggleProfiles(){
  profiles.hidden=!profiles.hidden;
+ byId('runWeekday').hidden=byId('runWeekend').hidden=!profiles.hidden;
+ if(!profiles.hidden)selectProfile(presetDay+presetMode);
  byId('editPreset').setAttribute('aria-expanded',!profiles.hidden);
  byId('editPreset').lastChild.textContent=profiles.hidden?'Edit':'Close';
 }
 byId('editPreset').onclick=toggleProfiles;
-profiles.oninput=()=>draft=true;
+profiles.oninput=e=>{e.target.setCustomValidity('');editProfile();};
 profiles.onsubmit=async e=>{
  e.preventDefault();
- const invalid=Array.from(profiles.querySelectorAll('[type=number]')).find(input=>Number(input.value)!==0&&input.value<minimum);
- if(invalid){invalid.focus();notify('Use '+minimum+'–'+maximum+' °C or 0 to keep the current temperature.');return;}
+ for(const prefix of presetKeys){
+  const start=byId(prefix+'Temp');
+  start.setCustomValidity(Number(start.value)&&Number(start.value)<minimum?'Use '+minimum+'–'+maximum+' °C or 0.':'');
+  const invalid=byId(prefix).querySelector(':invalid');
+  if(invalid){selectProfile(prefix);invalid.reportValidity();return;}
+ }
  const query=presetConfigQuery();
  byId('savePreset').disabled=true;
  const saved=await command('/api/preset?'+query);
@@ -350,13 +475,20 @@ function profileTime(p){return p&&p.time?p.time:'07:50';}
 function fillPresetProfile(prefix,p,withTarget){
  setValue(prefix+'Temp',p&&p.startTemp); setValue(prefix+'Time',profileTime(p));
  if(withTarget)setValue(prefix+'Target',p&&p.targetTemp);
+ const panel=byId(prefix),steps=p?.steps||[];
+ if(JSON.stringify(readSteps(prefix))!==JSON.stringify(steps)){
+  panel.querySelector('.steps').replaceChildren();
+  panel.querySelector('.addStep').hidden=false;
+  steps.forEach(step=>addStep(panel,step));
+ }
 }
 function presetLabel(p){
  if(!p||!p.active)return ['cool','heat'].includes(state.mode)?'Ready · '+byId('mode').textContent:'Select Cool or Heat to start';
  const kind=p.kind=='weekend'?'Weekend':'Workday';
  const mode=(p.mode||'').toUpperCase();
  const action=p.action=='temp'?('→ '+p.targetTemp+'°C'):'→ Off';
- return kind+' '+mode+' '+(p.time||'--:--')+' '+action;
+ const end=p.endTime?' · '+p.endTime+' → '+(p.kind==='weekend'?p.endTargetTemp+'°C':'Off'):'';
+ return kind+' '+mode+' '+(p.time||'--:--')+' '+action+end;
 }
 function renderDebugMsg(s){
  const msgs=(s.espnow&&s.espnow.debugMsg)||[];
@@ -424,8 +556,54 @@ async function restartDevice(){
   setTimeout(()=>location.reload(),5000);
  }catch(error){setConfigStatus(error.message,'error'); button.disabled=false;}
 }
+const firmwareForm=byId('firmwareForm');
+firmwareForm.onsubmit=e=>{
+ e.preventDefault();
+ const file=byId('firmwareFile').files[0],password=byId('otaPassword');
+ const status=byId('firmwareStatus'),progress=byId('firmwareProgress');
+ const message=(text,kind='')=>{status.textContent=text;status.className='configStatus '+kind;};
+ if(!file||!file.name.toLowerCase().endsWith('.bin')||file.size<4096||file.size>1966080)
+  return message('Select an ESP32-C3 firmware.bin up to 1,966,080 bytes.','error');
+ if(!confirm('Install '+file.name+' and restart IRStation? Any active preset will end. Keep the device powered on.'))return;
+ const xhr=new XMLHttpRequest();
+ xhr.open('POST','/api/firmware');
+ xhr.setRequestHeader('Content-Type','application/octet-stream');
+ xhr.setRequestHeader('Authorization','Basic '+btoa(String.fromCharCode(...new TextEncoder().encode('ota:'+password.value))));
+ password.value='';
+ xhr.responseType='json';
+ xhr.timeout=180000;
+ pending++;
+ revision++;
+ for(const field of firmwareForm.elements)field.disabled=true;
+ progress.hidden=false;
+ progress.value=0;
+ message('Uploading…');
+ xhr.upload.onprogress=event=>{
+  progress.value=Math.floor(event.loaded*100/file.size);
+  message(progress.value<100?'Uploading '+progress.value+'%':'Verifying firmware…');
+ };
+ xhr.onloadend=()=>{
+  progress.hidden=true;
+  if(xhr.status===200&&xhr.response?.restarting){
+   message('Firmware installed. Restarting…','ok');
+   byId('net').textContent='Restarting';
+   const reconnect=async()=>{
+    try{await api('/api/state');location.reload();}
+    catch{message('Waiting for IRStation to reconnect…');setTimeout(reconnect,3000);}
+   };
+   setTimeout(reconnect,5000);
+   return;
+  }
+  pending--;
+  for(const field of firmwareForm.elements)field.disabled=false;
+  message(xhr.response?.error||'Update interrupted. Check the device connection.','error');
+ };
+ xhr.send(file);
+};
 function render(s){
+ const firstRender=!state;
  state=s.state;
+ deviceTime=s.time||'';
  const panel=document.querySelector('.thermostat');
  panel.dataset.mode=state.mode;
  panel.dataset.off=!state.power;
@@ -446,10 +624,13 @@ function render(s){
  renderBacklight(s);
  renderCaps(s);
  mark('#modes',state.mode); mark('#fans',state.fan);
- const preset=s.preset||{}; const profiles=preset.profiles||{}; const weekday=profiles.weekday||{}; const weekend=profiles.weekend||{};
+ const preset=s.preset||{}, weekday=preset.profiles?.weekday||{}, weekend=preset.profiles?.weekend||{};
  if(!draft){
   fillPresetProfile('wdCool',weekday.cool,false); fillPresetProfile('wdHeat',weekday.heat,false); fillPresetProfile('weCool',weekend.cool,true); fillPresetProfile('weHeat',weekend.heat,true);
  }
+ byId('editPreset').disabled=false;
+ if(firstRender)selectProfile((preset.kind==='weekend'?'we':'wd')+(state.mode==='heat'?'Heat':'Cool'));
+ else if(!profiles.hidden)previewProfile();
  document.getElementById('presetNote').textContent=presetLabel(preset); byId('cancelPreset').hidden=!preset.active;
  for(const [id,kind] of [['runWeekday','weekday'],['runWeekend','weekend']]){
   byId(id).disabled=!['cool','heat'].includes(state.mode);
@@ -498,7 +679,10 @@ async function saveBacklight(query){
 function setBacklightBrightness(key,v){const b=updateBacklightUi(key,v); return saveBacklight(key+'='+b);}
 function presetConfigQuery(){
  const ids=['wdCoolTemp','wdCoolTime','wdHeatTemp','wdHeatTime','weCoolTemp','weCoolTime','weCoolTarget','weHeatTemp','weHeatTime','weHeatTarget'];
- return ids.map(id=>id+'='+encodeURIComponent(document.getElementById(id).value)).join('&');
+ const args=new URLSearchParams();
+ ids.forEach(id=>args.set(id,byId(id).value));
+ presetKeys.forEach(key=>args.set(key+'Steps',JSON.stringify(readSteps(key))));
+ return args.toString();
 }
 document.getElementById('power').onclick=()=>command('/api/power?value=toggle');
 document.getElementById('up').onclick=()=>command('/api/temp?delta=1');

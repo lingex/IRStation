@@ -49,13 +49,13 @@ Normal mode:
 - `B2` short press toggles A/C power and sends IR immediately.
 - `B2` long press cancels an active sleep preset in normal mode.
 
-Sleep presets are started only from the web UI or API. `Workday` and `Weekend`
-each have separate `cool` and `heat` settings selected from the current A/C
-mode. Starting a preset sets the configured start temperature and sends IR; if
-the A/C is off, it is turned on first. Workday presets turn the A/C off at the
-configured time. Weekend presets change to the configured target temperature at
-the configured time. After the scheduled action runs, the controller returns to
-normal state. Any B2 or web power operation cancels an active preset.
+Start **Workday** or **Weekend** from the web UI, HTTP API or ESP-NOW.
+The current Cool or Heat mode selects one of four profiles. Starting a preset
+turns on the A/C and applies the start temperature. A start value of `0` keeps
+the current temperature. Workday turns the A/C off at the next occurrence of
+the configured time. Weekend changes to the target temperature and stays on.
+Power commands cancel the preset. Manual temperature changes last until the
+next scheduled action.
 
 LCD settings mode edits a draft state only. `B1` short press moves to the next
 available setting, `B1` long press commits the draft and schedules a debounced
@@ -128,7 +128,10 @@ operation.
   },
   "preset": {
     "weekday": {
-      "cool": {"startTemp": 25, "time": "07:50", "action": "off"},
+      "cool": {
+        "startTemp": 25, "time": "07:50", "action": "off",
+        "steps": [{"afterStart": 60, "temp": 26}, {"beforeEnd": 30, "temp": 27}]
+      },
       "heat": {"startTemp": 22, "time": "07:50", "action": "off"}
     },
     "weekend": {
@@ -138,6 +141,21 @@ operation.
   }
 }
 ```
+
+Each profile accepts an optional `steps` array with up to four entries.
+Omit it or use `[]` for a single starting temperature until the final action.
+Each entry sets an absolute `temp` in whole degrees within the protocol range.
+Use exactly one offset in whole minutes from 1 to 1439.
+
+- `afterStart` counts from the actual start of this run.
+- `beforeEnd` counts back from the off time or Weekend temperature change.
+
+In the example, starting Workday Cool at 23:30 sets 25 °C, then 26 °C at
+00:30, 27 °C at 07:20 and off at 07:50. Starting at 07:35 goes straight to
+27 °C. Steps at or beyond the end are skipped. The controller orders steps
+by execution time and uses the last listed temperature for ties. Saving
+profile edits applies to future runs. Reloading the full config or restarting
+the controller clears any active run.
 
 If no SSID is configured, the device starts an AP named `IRStation` with password `12345678`. `include/secrets.h` is only an optional build-time fallback when `/config.json` is missing.
 [EasyWiFi](lib/EasyWiFi/README.md) connects in the background at boot and after a disconnect. Each attempt allows 15 seconds for an IP address and retries start 30 seconds apart. After 3 minutes offline the protected AP opens on the configured ESP-NOW channel. A successful connection closes the AP and restores HTTP, mDNS, OTA and network time. Local IR and buttons remain active while offline.
@@ -158,11 +176,13 @@ mDNS/Bonjour support on the client device and local network.
 The **Remote** view provides the A/C controls. Drag the dial or use the plus
 and minus buttons to set the temperature. In Cool or Heat mode, choose
 **Workday** or **Weekend** to run a sleep preset. Select **Edit** to change
-the preset temperatures and times.
+a profile. Choose **Add step**, then **After start**, **Before off** or
+**Before change**. The preview uses the device clock and assumes a start now.
+**Save** applies edits across all four tabs.
 
 **Settings** contains the A/C protocol and
 remote profile, four LCD brightness controls and night times, IR receiver/learning, Wi-Fi setup, a collapsible
-`/config.json` editor, and debug messages. The config editor validates JSON in
+`/config.json` editor, firmware update, and debug messages. The config editor validates JSON in
 the browser and again on the device, then saves and hot-loads supported settings.
 Wi-Fi changes are marked as requiring a restart, and the editor includes a
 device restart button. The browser remembers the selected view and opens
@@ -199,6 +219,7 @@ so browser or automation commands cannot overwrite an in-progress button edit.
 | Wi-Fi config | `/api/config?ssid=YOUR_WIFI&password=YOUR_PASSWORD` |
 | Read raw JSON config | `GET /api/config-file` |
 | Validate, save, and hot-load raw JSON config | `POST /api/config-file` with the JSON document as the request body |
+| Update application firmware | `POST /api/firmware` with raw `application/octet-stream`, Content-Length and HTTP Basic credentials (user `ota`, OTA password) |
 | Restart device | `POST /api/restart` |
 | Reload JSON config | `/api/reload-config` |
 | API examples | `/api/help` |
@@ -217,6 +238,9 @@ Supported UI values:
 - sleep preset config args: `wdCoolTemp`, `wdCoolTime`, `wdHeatTemp`,
   `wdHeatTime`, `weCoolTemp`, `weCoolTime`, `weCoolTarget`, `weHeatTemp`,
   `weHeatTime`, `weHeatTarget`
+- `wdCoolSteps`, `wdHeatSteps`, `weCoolSteps` and `weHeatSteps` take a URL-encoded
+  JSON array in the same format as `steps`. Omitting an argument preserves
+  the saved steps. Send `[]` to clear them.
 - a sleep preset `startTemp` value of `0` keeps the current temperature when
   the preset starts; scheduled off/target-temperature actions are unchanged
 
@@ -240,7 +264,10 @@ controls are hidden in the web UI and are not sent in IR commands.
 The sleep preset schedule is implemented locally by the controller. It does not
 rely on brand-specific A/C clock IR support. The active schedule is runtime
 state; the four profile settings are saved in LittleFS. The LCD bottom row shows
-short active labels such as `WDC 07:50` or `WEH 08:00`.
+the next action, e.g. `WDC 07:20 >27` or `WDC 07:50 OFF`. In `/api/state`,
+`preset.time`, `nextEpoch`, `action` and `targetTemp` refer to that action.
+While intermediate steps remain, `endTime` and `endTargetTemp` describe the
+final action. Only Weekend uses the final target temperature.
 
 The IR receiver listens continuously. It keeps the eight newest captures in a
 bounded, newest-first event queue returned by `/api/ir`. `UNKNOWN` signals and
@@ -274,8 +301,15 @@ pio run -e esp32c3 --target upload
 pio run -e esp32c3 --target uploadfs
 ```
 
-Subsequent firmware updates use ArduinoOTA on port 3232 in STA or fallback AP
-mode. The stock build uses `irbox` for OTA, matching `platformio.ini`. Set
+For browser updates, open **Settings → Firmware update**, choose the ESP32-C3
+application image `.pio/build/esp32c3_ota/firmware.bin`, enter the OTA password
+and select **Update firmware**. Keep the device powered until it restarts.
+The web interface uses plain HTTP. Use it only on a trusted network. The
+combined factory image, bootloader, partition table and filesystem are for
+USB flashing.
+
+ArduinoOTA is also available on port 3232 in STA or fallback AP mode.
+Both update methods use the same password. The stock build uses `irbox` for OTA, matching `platformio.ini`. Set
 `IRSTATION_OTA_PASSWORD` in `include/secrets.h` and update the upload flag
 `--auth` together. If only a custom AP password is defined, OTA uses it too.
 

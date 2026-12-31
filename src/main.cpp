@@ -5,6 +5,7 @@
 #include <ArduinoJson.h>
 #include "Checksum.h"
 #include "LcdSettings.h"
+#include "SleepPreset.h"
 #include "WebPage.h"
 #include <LittleFS.h>
 #include <IRac.h>
@@ -18,6 +19,9 @@
 #include <EasyWiFi.h>
 #include <ESPmDNS.h>
 #include <driver/gpio.h>
+#include <esp_app_desc.h>
+#include <esp_app_format.h>
+#include <esp_ota_ops.h>
 #include <esp_now.h>
 #include <esp_wifi.h>
 #include <time.h>
@@ -174,16 +178,12 @@ enum class SleepPresetMode : uint8_t {
   Heat,
 };
 
-enum class SleepPresetAction : uint8_t {
-  Off,
-  Temp,
-};
-
 struct SleepPresetProfile {
   uint8_t startTemp = DEFAULT_SLEEP_START_TEMP;
   uint8_t actionHour = DEFAULT_WEEKDAY_SLEEP_HOUR;
   uint8_t actionMinute = DEFAULT_WEEKDAY_SLEEP_MINUTE;
   uint8_t targetTemp = DEFAULT_SLEEP_TARGET_TEMP;
+  PresetSteps steps;
 };
 
 AirState air;
@@ -302,7 +302,7 @@ bool deviceRestartPending = false;
 bool settingsMode = false;
 bool hasLastValidIrRx = false;
 bool displayDirty = true;
-bool presetScheduleActive = false;
+PresetSchedule presetSchedule;
 bool espNowReady = false;
 bool mdnsReady = false;
 uint8_t settingsIndex = 0;
@@ -317,7 +317,6 @@ uint8_t irRxEventCount = 0;
 uint32_t irRxNextSequence = 1;
 uint32_t configSaveDueMs = 0;
 uint32_t deviceRestartDueMs = 0;
-time_t presetActionEpoch = 0;
 LcdNoticeKind lcdNoticeKind = LcdNoticeKind::Info;
 SleepPresetProfile weekdayCoolPreset = {DEFAULT_SLEEP_START_TEMP, DEFAULT_WEEKDAY_SLEEP_HOUR, DEFAULT_WEEKDAY_SLEEP_MINUTE, DEFAULT_SLEEP_TARGET_TEMP};
 SleepPresetProfile weekdayHeatPreset = {DEFAULT_SLEEP_START_TEMP, DEFAULT_WEEKDAY_SLEEP_HOUR, DEFAULT_WEEKDAY_SLEEP_MINUTE, DEFAULT_SLEEP_TARGET_TEMP};
@@ -325,8 +324,6 @@ SleepPresetProfile weekendCoolPreset = {DEFAULT_SLEEP_START_TEMP, DEFAULT_WEEKEN
 SleepPresetProfile weekendHeatPreset = {DEFAULT_SLEEP_START_TEMP, DEFAULT_WEEKEND_SLEEP_HOUR, DEFAULT_WEEKEND_SLEEP_MINUTE, DEFAULT_SLEEP_TARGET_TEMP};
 SleepPresetKind activePresetKind = SleepPresetKind::None;
 SleepPresetMode activePresetMode = SleepPresetMode::Cool;
-SleepPresetAction activePresetAction = SleepPresetAction::Off;
-uint8_t activePresetTargetTemp = DEFAULT_SLEEP_TARGET_TEMP;
 portMUX_TYPE espNowMux = portMUX_INITIALIZER_UNLOCKED;
 volatile bool espNowPayloadPending = false;
 volatile size_t espNowPayloadLen = 0;
@@ -742,8 +739,7 @@ const char *sleepPresetLcdShortLabel() {
   return "PRE";
 }
 
-time_t nextPresetEpoch(const SleepPresetProfile &profile) {
-  const time_t now = time(nullptr);
+time_t nextPresetEpoch(const SleepPresetProfile &profile, time_t now) {
   if (now <= 100000) return 0;
 
   struct tm target;
@@ -756,23 +752,16 @@ time_t nextPresetEpoch(const SleepPresetProfile &profile) {
   return epoch;
 }
 
-void presetTimeLabel(char *buf, size_t len) {
-  if (!presetScheduleActive) {
-    snprintf(buf, len, "--:--");
-    return;
-  }
+void presetTimeLabel(char *buf, size_t len, time_t epoch) {
   struct tm target;
-  localtime_r(&presetActionEpoch, &target);
+  localtime_r(&epoch, &target);
   snprintf(buf, len, "%02u:%02u", target.tm_hour, target.tm_min);
 }
 
 void cancelPresetSchedule(bool showNotice = false) {
-  if (!presetScheduleActive) return;
-  presetScheduleActive = false;
-  presetActionEpoch = 0;
+  if (!presetSchedule.active()) return;
+  presetSchedule = {};
   activePresetKind = SleepPresetKind::None;
-  activePresetAction = SleepPresetAction::Off;
-  activePresetTargetTemp = DEFAULT_SLEEP_TARGET_TEMP;
   displayDirty = true;
   if (showNotice) showLcdNotice("PRESET CANCEL", LcdNoticeKind::Info, LCD_NOTICE_SHORT_MS);
 }
@@ -790,6 +779,12 @@ bool normalizeSleepPresetProfile(SleepPresetProfile &profile, const AcCapabiliti
   if (targetTemp != profile.targetTemp) {
     profile.targetTemp = targetTemp;
     changed = true;
+  }
+  for (uint8_t i = 0; i < profile.steps.count; ++i) {
+    uint8_t &temp = profile.steps.items[i].temp;
+    const uint8_t normalized = constrain(temp, capabilities.tempMin, capabilities.tempMax);
+    changed |= temp != normalized;
+    temp = normalized;
   }
   if (profile.actionHour > 23) {
     profile.actionHour = DEFAULT_WEEKDAY_SLEEP_HOUR;
@@ -908,12 +903,21 @@ bool normalizeConfig() {
   return changed;
 }
 
-void writeSleepPresetProfile(JsonObject parent, const char *key, const SleepPresetProfile &profile, SleepPresetAction action) {
-  JsonObject item = parent[key].to<JsonObject>();
+void writeSleepPresetProfile(JsonObject item, const SleepPresetProfile &profile, SleepPresetAction action) {
   item["startTemp"] = profile.startTemp;
   item["time"] = presetTimeString(profile);
   item["action"] = sleepPresetActionName(action);
   if (action == SleepPresetAction::Temp) item["targetTemp"] = profile.targetTemp;
+  profile.steps.write(item);
+}
+
+void writePresetProfiles(JsonObject preset) {
+  JsonObject weekday = preset["weekday"].to<JsonObject>();
+  writeSleepPresetProfile(weekday["cool"].to<JsonObject>(), weekdayCoolPreset, SleepPresetAction::Off);
+  writeSleepPresetProfile(weekday["heat"].to<JsonObject>(), weekdayHeatPreset, SleepPresetAction::Off);
+  JsonObject weekend = preset["weekend"].to<JsonObject>();
+  writeSleepPresetProfile(weekend["cool"].to<JsonObject>(), weekendCoolPreset, SleepPresetAction::Temp);
+  writeSleepPresetProfile(weekend["heat"].to<JsonObject>(), weekendHeatPreset, SleepPresetAction::Temp);
 }
 
 bool saveConfigFile() {
@@ -950,13 +954,7 @@ bool saveConfigFile() {
 
   writeLcdSettings(doc["lcd"].to<JsonObject>());
 
-  JsonObject preset = doc["preset"].to<JsonObject>();
-  JsonObject weekday = preset["weekday"].to<JsonObject>();
-  writeSleepPresetProfile(weekday, "cool", weekdayCoolPreset, SleepPresetAction::Off);
-  writeSleepPresetProfile(weekday, "heat", weekdayHeatPreset, SleepPresetAction::Off);
-  JsonObject weekend = preset["weekend"].to<JsonObject>();
-  writeSleepPresetProfile(weekend, "cool", weekendCoolPreset, SleepPresetAction::Temp);
-  writeSleepPresetProfile(weekend, "heat", weekendHeatPreset, SleepPresetAction::Temp);
+  writePresetProfiles(doc["preset"].to<JsonObject>());
 
   File file = LittleFS.open(CONFIG_FILE, "w");
   if (!file) {
@@ -1045,16 +1043,32 @@ void flushConfigSaveIfDue() {
   }
 }
 
-void loadSleepPresetProfile(JsonVariant value, SleepPresetProfile &profile) {
+bool validatePresetSteps(JsonVariantConst root, String &error) {
+  const auto caps = capabilitiesForProtocol(root["ir"]["protocol"] | DEFAULT_AC_PROTOCOL);
+  for (const char *day : {"weekday", "weekend"}) {
+    for (const char *mode : {"cool", "heat"}) {
+      PresetSteps steps;
+      if (!steps.read(root["preset"][day][mode]["steps"], caps.tempMin, caps.tempMax)) {
+        error = String("Invalid preset.") + day + "." + mode + ".steps";
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
+void loadSleepPresetProfile(JsonVariantConst value, SleepPresetProfile &profile) {
   if (value.isNull()) return;
-  JsonVariant startTempValue = value["startTemp"];
+  const auto caps = currentCapabilities();
+  profile.steps.read(value["steps"], caps.tempMin, caps.tempMax);
+  JsonVariantConst startTempValue = value["startTemp"];
   if (startTempValue.isNull()) startTempValue = value["temp"];
   if (!startTempValue.isNull()) profile.startTemp = startTempValue.as<uint8_t>();
 
-  JsonVariant targetTempValue = value["targetTemp"];
+  JsonVariantConst targetTempValue = value["targetTemp"];
   if (!targetTempValue.isNull()) profile.targetTemp = targetTempValue.as<uint8_t>();
 
-  JsonVariant timeValue = value["time"];
+  JsonVariantConst timeValue = value["time"];
   if (timeValue.isNull()) timeValue = value["actionTime"];
   if (!timeValue.isNull()) {
     uint8_t hour;
@@ -1123,7 +1137,7 @@ void loadConfigFile(bool recoverFiles = true) {
     return;
   }
 
-  if (!validateLcdConfig(doc["lcd"], configError)) return;
+  if (!validateLcdConfig(doc["lcd"], configError) || !validatePresetSteps(doc, configError)) return;
   resetConfigBackedValues();
 
   JsonVariant deviceIdValue = doc["id"];
@@ -1194,7 +1208,7 @@ void saveConfig() {
 }
 
 void exitPresetModeForPowerOverride() {
-  if (!presetScheduleActive) return;
+  if (!presetSchedule.active()) return;
   cancelPresetSchedule(false);
   saveConfig();
   showLcdNotice("PRESET EXIT", LcdNoticeKind::Info);
@@ -1395,7 +1409,7 @@ void executeEspNowPowerCommand(const String &uid, const String &sender, JsonVari
     return;
   }
 
-  if (presetScheduleActive) exitPresetModeForPowerOverride();
+  if (presetSchedule.active()) exitPresetModeForPowerOverride();
   air.power = !air.power;
   uint8_t temperature;
   if (readEspNowTemperature(data, temperature)) air.temp = temperature;
@@ -1608,7 +1622,8 @@ bool runPresetAction(SleepPresetKind kind, bool hasTemperature, uint8_t temperat
   }
 
   SleepPresetProfile &profile = sleepPresetProfile(kind, mode);
-  const time_t actionEpoch = nextPresetEpoch(profile);
+  const time_t now = time(nullptr);
+  const time_t actionEpoch = nextPresetEpoch(profile, now);
   if (!actionEpoch) {
     showLcdNotice("TIME NOT SET", LcdNoticeKind::Error);
     return false;
@@ -1617,48 +1632,43 @@ bool runPresetAction(SleepPresetKind kind, bool hasTemperature, uint8_t temperat
   cancelPresetSchedule(false);
   air.power = true;
   if (profile.startTemp != 0) air.temp = profile.startTemp;
+  PresetSchedule schedule;
+  schedule.start(now, profile.steps, {actionEpoch, sleepPresetAction(kind), profile.targetTemp});
+  PresetEvent due;
+  if (schedule.takeDue(now, due)) air.temp = due.temp;
   if (hasTemperature) air.temp = temperature;
   normalizeConfig();
   saveState();
   if (!sendCurrentAc()) return false;
 
-  presetScheduleActive = true;
-  presetActionEpoch = actionEpoch;
+  presetSchedule = schedule;
   activePresetKind = kind;
   activePresetMode = mode;
-  activePresetAction = sleepPresetAction(kind);
-  activePresetTargetTemp = profile.targetTemp;
   showLcdNotice(kind == SleepPresetKind::Weekend ? "WEEKEND SET" : "WORKDAY SET", LcdNoticeKind::Success);
   return true;
 }
 
 void processPresetSchedule() {
-  if (!presetScheduleActive) return;
+  if (!presetSchedule.active()) return;
   const time_t now = time(nullptr);
-  if (now <= 100000 || now < presetActionEpoch) return;
-
-  const SleepPresetAction action = activePresetAction;
-  const uint8_t targetTemp = activePresetTargetTemp;
-  presetScheduleActive = false;
-  presetActionEpoch = 0;
-  activePresetKind = SleepPresetKind::None;
+  PresetEvent due;
+  if (!presetSchedule.takeDue(now, due)) return;
+  if (!presetSchedule.active()) activePresetKind = SleepPresetKind::None;
+  const SleepPresetAction action = due.action;
+  const uint8_t targetTemp = due.temp;
   noteActivity();
 
-  if (action == SleepPresetAction::Off) {
-    if (!air.power) {
-      showLcdNotice("PRESET DONE", LcdNoticeKind::Success, LCD_NOTICE_SHORT_MS);
-      return;
-    }
+  if (!air.power) {
+    cancelPresetSchedule();
+    showLcdNotice("PRESET DONE", LcdNoticeKind::Success, LCD_NOTICE_SHORT_MS);
+    return;
+  }
 
+  if (action == SleepPresetAction::Off) {
     air.power = false;
     if (settingsMode) editAir.power = false;
     saveState();
     if (sendCurrentAc()) showLcdNotice("PRESET OFF", LcdNoticeKind::Success);
-    return;
-  }
-
-  if (!air.power) {
-    showLcdNotice("PRESET DONE", LcdNoticeKind::Success, LCD_NOTICE_SHORT_MS);
     return;
   }
 
@@ -1730,21 +1740,6 @@ void appendEspNowDebugMessagesJson(String &json) {
   json += "]";
 }
 
-void appendSleepPresetProfileJson(String &json, const SleepPresetProfile &profile, SleepPresetAction action) {
-  json += "{\"startTemp\":";
-  json += profile.startTemp;
-  json += ",\"time\":\"";
-  json += presetTimeString(profile);
-  json += "\",\"action\":\"";
-  json += sleepPresetActionName(action);
-  json += "\"";
-  if (action == SleepPresetAction::Temp) {
-    json += ",\"targetTemp\":";
-    json += profile.targetTemp;
-  }
-  json += "}";
-}
-
 void appendAirStateJson(String &json, const AirState &state) {
   json += "{\"power\":";
   json += state.power ? "true" : "false";
@@ -1792,7 +1787,7 @@ String stateJson() {
   applyBacklightOutput();
   const AcCapabilities capabilities = currentCapabilities();
   String json;
-  json.reserve(2200);
+  json.reserve(3200);
   json += "{\"ok\":true";
   json += ",\"state\":{\"power\":";
   json += air.power ? "true" : "false";
@@ -1872,34 +1867,44 @@ String stateJson() {
   json += capabilities.supportsLight ? "true" : "false";
   json += "}";
   json += ",\"preset\":{\"active\":";
-  json += presetScheduleActive ? "true" : "false";
+  json += presetSchedule.active() ? "true" : "false";
   json += ",\"scheduleActive\":";
-  json += presetScheduleActive ? "true" : "false";
+  json += presetSchedule.active() ? "true" : "false";
   json += ",\"kind\":\"";
   json += sleepPresetKindName(activePresetKind);
   json += "\",\"mode\":\"";
   json += sleepPresetModeName(activePresetMode);
-  json += "\",\"action\":\"";
-  json += sleepPresetActionName(activePresetAction);
-  json += "\",\"time\":\"";
-  if (presetScheduleActive) {
-    char presetBuf[6];
-    presetTimeLabel(presetBuf, sizeof(presetBuf));
-    json += presetBuf;
+  json += "\"";
+  if (presetSchedule.active()) {
+    const auto &next = presetSchedule.next();
+    const auto &end = presetSchedule.last();
+    char timeBuf[6];
+    presetTimeLabel(timeBuf, sizeof(timeBuf), next.epoch);
+    json += ",\"action\":\"";
+    json += sleepPresetActionName(next.action);
+    json += "\",\"time\":\"";
+    json += timeBuf;
+    json += "\",\"nextEpoch\":";
+    json += static_cast<long>(next.epoch);
+    json += ",\"targetTemp\":";
+    json += next.temp;
+    if (next.epoch != end.epoch) {
+      presetTimeLabel(timeBuf, sizeof(timeBuf), end.epoch);
+      json += ",\"endTime\":\"";
+      json += timeBuf;
+      json += "\",\"endTargetTemp\":";
+      json += end.temp;
+    }
+  } else {
+    json += ",\"action\":\"off\",\"time\":\"\",\"nextEpoch\":0,\"targetTemp\":";
+    json += DEFAULT_SLEEP_TARGET_TEMP;
   }
-  json += "\",\"nextEpoch\":";
-  json += presetScheduleActive ? static_cast<long>(presetActionEpoch) : 0;
-  json += ",\"targetTemp\":";
-  json += activePresetTargetTemp;
-  json += ",\"profiles\":{\"weekday\":{\"cool\":";
-  appendSleepPresetProfileJson(json, weekdayCoolPreset, SleepPresetAction::Off);
-  json += ",\"heat\":";
-  appendSleepPresetProfileJson(json, weekdayHeatPreset, SleepPresetAction::Off);
-  json += "},\"weekend\":{\"cool\":";
-  appendSleepPresetProfileJson(json, weekendCoolPreset, SleepPresetAction::Temp);
-  json += ",\"heat\":";
-  appendSleepPresetProfileJson(json, weekendHeatPreset, SleepPresetAction::Temp);
-  json += "}}";
+  json += ",\"profiles\":";
+  JsonDocument profiles;
+  writePresetProfiles(profiles.to<JsonObject>());
+  String profilesJson;
+  serializeJson(profiles, profilesJson);
+  json += profilesJson;
   json += "}";
   json += ",\"ir\":{\"protocol\":\"";
   json += jsonEscape(acProtocol);
@@ -2196,7 +2201,7 @@ void handleControl() {
     sendError(400, "Invalid control argument");
     return;
   }
-  if (presetScheduleActive && server.hasArg("power")) exitPresetModeForPowerOverride();
+  if (presetSchedule.active() && server.hasArg("power")) exitPresetModeForPowerOverride();
   if (changed) {
     air = next;
     normalizeConfig();
@@ -2217,7 +2222,7 @@ void handlePower() {
     sendError(400, "Invalid power value");
     return;
   }
-  if (presetScheduleActive) exitPresetModeForPowerOverride();
+  if (presetSchedule.active()) exitPresetModeForPowerOverride();
   air.power = parsed;
   if (!air.power) cancelPresetSchedule(false);
   saveState();
@@ -2355,7 +2360,7 @@ bool parsePresetTempArg(const String &value, uint8_t &temp, bool allowZero = fal
   return true;
 }
 
-bool updatePresetTempArg(const char *argName, uint8_t &target, bool &changed, bool allowZero = false) {
+bool updatePresetTempArg(const String &argName, uint8_t &target, bool &changed, bool allowZero = false) {
   if (!server.hasArg(argName)) return true;
   uint8_t value;
   if (!parsePresetTempArg(server.arg(argName), value, allowZero)) return false;
@@ -2364,7 +2369,7 @@ bool updatePresetTempArg(const char *argName, uint8_t &target, bool &changed, bo
   return true;
 }
 
-bool updatePresetTimeArg(const char *argName, SleepPresetProfile &profile, bool &changed) {
+bool updatePresetTimeArg(const String &argName, SleepPresetProfile &profile, bool &changed) {
   if (!server.hasArg(argName)) return true;
   uint8_t hour;
   uint8_t minute;
@@ -2376,16 +2381,26 @@ bool updatePresetTimeArg(const char *argName, SleepPresetProfile &profile, bool 
 }
 
 bool applySleepPresetConfigArgs(bool &changed) {
-  if (!updatePresetTempArg("wdCoolTemp", weekdayCoolPreset.startTemp, changed, true)) return false;
-  if (!updatePresetTimeArg("wdCoolTime", weekdayCoolPreset, changed)) return false;
-  if (!updatePresetTempArg("wdHeatTemp", weekdayHeatPreset.startTemp, changed, true)) return false;
-  if (!updatePresetTimeArg("wdHeatTime", weekdayHeatPreset, changed)) return false;
-  if (!updatePresetTempArg("weCoolTemp", weekendCoolPreset.startTemp, changed, true)) return false;
-  if (!updatePresetTimeArg("weCoolTime", weekendCoolPreset, changed)) return false;
-  if (!updatePresetTempArg("weCoolTarget", weekendCoolPreset.targetTemp, changed)) return false;
-  if (!updatePresetTempArg("weHeatTemp", weekendHeatPreset.startTemp, changed, true)) return false;
-  if (!updatePresetTimeArg("weHeatTime", weekendHeatPreset, changed)) return false;
-  if (!updatePresetTempArg("weHeatTarget", weekendHeatPreset.targetTemp, changed)) return false;
+  const auto caps = currentCapabilities();
+  const char *prefixes[] = {"wdCool", "wdHeat", "weCool", "weHeat"};
+  SleepPresetProfile *profiles[] = {&weekdayCoolPreset, &weekdayHeatPreset, &weekendCoolPreset, &weekendHeatPreset};
+  SleepPresetProfile staged[4];
+  for (uint8_t i = 0; i < 4; ++i) {
+    const String prefix = prefixes[i];
+    auto &profile = staged[i];
+    profile = *profiles[i];
+    if (!updatePresetTempArg(prefix + "Temp", profile.startTemp, changed, true) ||
+        !updatePresetTimeArg(prefix + "Time", profile, changed) ||
+        (i >= 2 && !updatePresetTempArg(prefix + "Target", profile.targetTemp, changed))) return false;
+    const String key = prefix + "Steps";
+    if (server.hasArg(key)) {
+      JsonDocument steps;
+      if (deserializeJson(steps, server.arg(key)) ||
+          !profile.steps.read(steps.as<JsonVariantConst>(), caps.tempMin, caps.tempMax)) return false;
+      changed = true;
+    }
+  }
+  for (uint8_t i = 0; i < 4; ++i) *profiles[i] = staged[i];
   return true;
 }
 
@@ -2608,9 +2623,9 @@ void handleConfigFileSave() {
     return;
   }
 
-  String lcdError;
-  if (!validateLcdConfig(doc["lcd"], lcdError)) {
-    sendError(400, lcdError);
+  String validationError;
+  if (!validateLcdConfig(doc["lcd"], validationError) || !validatePresetSteps(doc, validationError)) {
+    sendError(400, validationError);
     return;
   }
   const String oldSsid = wifiSsid;
@@ -2647,21 +2662,27 @@ void handleConfigFileSave() {
   sendApi(json);
 }
 
-void handleRestart() {
-  noteActivity();
-  if (rejectIfSettingsMode()) return;
-
-  if (configSavePending) {
-    if (!saveConfigFile()) {
-      sendError(500, configError);
-      return;
-    }
-    configSavePending = false;
-  }
-
+void scheduleRestart() {
   deviceRestartPending = true;
   deviceRestartDueMs = millis() + DEVICE_RESTART_DELAY_MS;
   showLcdNotice("RESTARTING", LcdNoticeKind::Warning, DEVICE_RESTART_DELAY_MS);
+}
+
+bool savePendingConfig() {
+  if (!configSavePending) return true;
+  if (!saveConfigFile()) return false;
+  configSavePending = false;
+  return true;
+}
+
+void handleRestart() {
+  noteActivity();
+  if (rejectIfSettingsMode()) return;
+  if (!savePendingConfig()) {
+    sendError(500, configError);
+    return;
+  }
+  scheduleRestart();
   sendApi("{\"ok\":true,\"restarting\":true}");
 }
 
@@ -2703,7 +2724,7 @@ void handleIrApply() {
 
 void handleHelp() {
   noteActivity();
-  sendApi(F("{\"ok\":true,\"configFile\":\"/config.json\",\"endpoints\":[\"/api/state\",\"/api/protocols\",\"/api/control?power=on&mode=cool&temp=26&fan=auto&swing=off&light=on\",\"/api/power?value=toggle\",\"/api/temp?delta=1\",\"/api/mode?value=heat\",\"/api/fan?value=5\",\"/api/swing?value=toggle\",\"/api/light?value=toggle\",\"/api/preset?wdCoolTemp=25&wdCoolTime=07:50&weCoolTarget=27\",\"/api/preset/run?kind=weekday\",\"/api/preset/run?kind=weekend\",\"/api/preset/cancel\",\"/api/send\",\"/api/ir\",\"/api/ir/apply\",\"/api/config?protocol=KELVINATOR&model=1\",\"/api/config?dayActive=45&dayIdle=10&nightActive=35&nightIdle=0&nightStart=23:00&nightEnd=07:55\",\"/api/config?ssid=YOUR_WIFI&password=YOUR_PASSWORD\",\"GET /api/config-file\",\"POST /api/config-file\",\"POST /api/restart\",\"/api/reload-config\"]}"));
+  sendApi(F("{\"ok\":true,\"configFile\":\"/config.json\",\"endpoints\":[\"/api/state\",\"/api/protocols\",\"/api/control?power=on&mode=cool&temp=26&fan=auto&swing=off&light=on\",\"/api/power?value=toggle\",\"/api/temp?delta=1\",\"/api/mode?value=heat\",\"/api/fan?value=5\",\"/api/swing?value=toggle\",\"/api/light?value=toggle\",\"/api/preset?wdCoolTemp=25&wdCoolTime=07:50&weCoolTarget=27\",\"/api/preset/run?kind=weekday\",\"/api/preset/run?kind=weekend\",\"/api/preset/cancel\",\"/api/send\",\"/api/ir\",\"/api/ir/apply\",\"/api/config?protocol=KELVINATOR&model=1\",\"/api/config?dayActive=45&dayIdle=10&nightActive=35&nightIdle=0&nightStart=23:00&nightEnd=07:55\",\"/api/config?ssid=YOUR_WIFI&password=YOUR_PASSWORD\",\"GET /api/config-file\",\"POST /api/config-file\",\"POST /api/restart\",\"POST /api/firmware\",\"/api/reload-config\"]}"));
 }
 
 void handleNotFound() {
@@ -2936,16 +2957,21 @@ void drawDisplay() {
   drawFanIcon(air, 2, 61);
   const String fanLabel = fanDisplayLabel(air.fan);
   u8g2.drawStr(30, 61, fanLabel.c_str());
-  if (presetScheduleActive) {
+  if (presetSchedule.active()) {
     char presetTimeBuf[6];
-    presetTimeLabel(presetTimeBuf, sizeof(presetTimeBuf));
-    snprintf(buf, sizeof(buf), "%s %s", sleepPresetLcdShortLabel(), presetTimeBuf);
+    const auto &next = presetSchedule.next();
+    presetTimeLabel(presetTimeBuf, sizeof(presetTimeBuf), next.epoch);
+    u8g2.setFont(u8g2_font_5x8_tf);
+    if (next.action == SleepPresetAction::Temp)
+      snprintf(buf, sizeof(buf), "%s %s >%u", sleepPresetLcdShortLabel(), presetTimeBuf, next.temp);
+    else
+      snprintf(buf, sizeof(buf), "%s %s OFF", sleepPresetLcdShortLabel(), presetTimeBuf);
     u8g2.drawStr(58, 61, buf);
   } else {
     u8g2.drawStr(64, 61, air.swing ? "SWING" : "FIX");
   }
   const AcCapabilities capabilities = currentCapabilities();
-  if (!presetScheduleActive) u8g2.drawStr(100, 61, capabilities.supportsLight ? (air.displayLight ? "LCD" : "lcd") : "--");
+  if (!presetSchedule.active()) u8g2.drawStr(100, 61, capabilities.supportsLight ? (air.displayLight ? "LCD" : "lcd") : "--");
 
   const char *statusMark = "";
   if (lastIrError.length()) {
@@ -3071,7 +3097,7 @@ void handleButton2Click() {
   noteActivity();
   if (settingsMode) {
     stepDraftSetting(1);
-  } else if (presetScheduleActive) {
+  } else if (presetSchedule.active()) {
     exitPresetModeForPowerOverride();
     air.power = !air.power;
     saveState();
@@ -3090,7 +3116,7 @@ void handleButton2LongPress() {
   if (settingsMode) {
     stepDraftSetting(-1);
     drawDisplay();
-  } else if (presetScheduleActive) {
+  } else if (presetSchedule.active()) {
     cancelPresetSchedule(true);
     drawDisplay();
   }
@@ -3177,6 +3203,93 @@ void setupWiFi() {
   network.begin(wifiSsid, wifiPassword);
 }
 
+void showOtaStart() {
+  irrecv.disableIRIn();
+  showLcdNotice("OTA UPDATING", LcdNoticeKind::Success);
+  drawDisplay();
+}
+
+void abortOta() {
+  Update.abort();
+  irrecv.enableIRIn();
+  showLcdNotice("OTA FAILED", LcdNoticeKind::Error);
+}
+
+// Only consume raw bodies. Multipart forms must never reach the flash writer.
+class FirmwareHandler final : public RequestHandler {
+  int status = 415;
+  String error;
+  bool writing = false;
+
+  void fail(int code, const String &message) {
+    status = code;
+    error = message;
+    if (writing) abortOta();
+    writing = false;
+  }
+
+  void begin(WebServer &web) {
+    if (web.header("Content-Type") != "application/octet-stream")
+      return fail(415, "Expected a firmware binary");
+    if (!strlen(IRSTATION_OTA_PASSWORD) || !web.header("Authorization").startsWith("Basic ") ||
+        !web.authenticate("ota", IRSTATION_OTA_PASSWORD))
+      return fail(401, "Invalid OTA password");
+    if (settingsMode || deviceRestartPending || Update.isRunning())
+      return fail(409, "Device busy. Exit LCD settings and try again.");
+    const int size = web.clientContentLength();
+    const auto *partition = esp_ota_get_next_update_partition(nullptr);
+    if (!partition) return fail(503, "No OTA partition");
+    if (size < 4096) return fail(400, "Invalid firmware size");
+    if (static_cast<size_t>(size) > partition->size) return fail(413, "Firmware exceeds OTA partition");
+    if (!savePendingConfig()) return fail(500, configError);
+    if (!Update.begin(size, U_FLASH)) return fail(500, Update.errorString());
+    writing = true;
+    showOtaStart();
+  }
+
+ public:
+  bool canHandle(WebServer &, HTTPMethod method, const String &uri) override {
+    return method == HTTP_POST && uri == "/api/firmware";
+  }
+
+  bool canRaw(WebServer &, const String &) override { return true; }
+
+  void raw(WebServer &web, const String &, HTTPRaw &chunk) override {
+    if (chunk.status == RAW_START) {
+      noteActivity();
+      return begin(web);
+    }
+    if (!writing) return;
+    if (chunk.status == RAW_ABORTED) return fail(400, "Upload interrupted");
+    if (chunk.status != RAW_WRITE) return;
+    if (chunk.totalSize == chunk.currentSize) {
+      esp_image_header_t header;
+      uint32_t magic;
+      constexpr size_t offset = sizeof(header) + sizeof(esp_image_segment_header_t);
+      if (chunk.currentSize < offset + sizeof(magic)) return fail(400, "Incomplete firmware header");
+      memcpy(&header, chunk.buf, sizeof(header));
+      memcpy(&magic, chunk.buf + offset, sizeof(magic));
+      if (header.magic != ESP_IMAGE_HEADER_MAGIC || header.chip_id != ESP_CHIP_ID_ESP32C3 || magic != ESP_APP_DESC_MAGIC_WORD)
+        return fail(400, "Select an ESP32-C3 application firmware.bin");
+    }
+    if (Update.write(chunk.buf, chunk.currentSize) != chunk.currentSize) return fail(500, Update.errorString());
+  }
+
+  bool handle(WebServer &, HTTPMethod, const String &) override {
+    if (writing && !Update.end()) fail(400, Update.errorString());
+    if (writing) {
+      writing = false;
+      scheduleRestart();
+      sendApi("{\"ok\":true,\"restarting\":true}");
+    } else {
+      sendError(status, error.length() ? error : "Expected a firmware binary");
+    }
+    status = 415;
+    error = "";
+    return true;
+  }
+};
+
 void setupOta() {
   // The application owns mDNS so changing device ID keeps working.
   ArduinoOTA.setMdnsEnabled(false);
@@ -3187,28 +3300,24 @@ void setupOta() {
       Update.abort();
       return;
     }
-    if (configSavePending) {
-      if (!saveConfigFile()) {
-        Update.abort();
-        return;
-      }
-      configSavePending = false;
+    if (!savePendingConfig()) {
+      Update.abort();
+      return;
     }
-    irrecv.disableIRIn();
-    showLcdNotice("OTA UPDATING", LcdNoticeKind::Success);
-    drawDisplay();
+    showOtaStart();
     Serial.println("OTA firmware update started");
   });
   ArduinoOTA.onEnd([] { Serial.println("OTA complete; rebooting"); });
   ArduinoOTA.onError([](ota_error_t error) {
-    Update.abort();
-    irrecv.enableIRIn();
-    showLcdNotice("OTA FAILED", LcdNoticeKind::Error);
+    abortOta();
     Serial.printf("OTA error: %u\n", static_cast<unsigned>(error));
   });
 }
 
 void setupWeb() {
+  const char *headers[] = {"Content-Type"};
+  server.collectHeaders(headers, 1);
+  server.addHandler(new FirmwareHandler());
   server.on("/api/setup-activity", HTTP_POST, [] {
     network.noteActivity();
     server.send(204);
@@ -3249,7 +3358,7 @@ bool validateSerialConfig(const String &content, String &error) {
     if (!object(root[key], key, error)) return false;
   if (!text(root["wifi"]["ssid"], "wifi.ssid", 32, error) ||
       !text(root["wifi"]["password"], "wifi.password", 64, error) ||
-      !validateLcdConfig(root["lcd"], error) ||
+      !validateLcdConfig(root["lcd"], error) || !validatePresetSteps(root, error) ||
       !integer(root["ir"]["model"], "ir.model", 0, INT16_MAX, error)) return false;
   String protocol = root["ir"]["protocol"] | DEFAULT_AC_PROTOCOL;
   protocol.toUpperCase();
@@ -3326,9 +3435,9 @@ void setup() {
 void loop() {
   serialConfig.poll();
   // A timed sleep preset and unsaved local edits must survive a router outage.
-  if (presetScheduleActive || settingsMode || configSavePending) network.noteActivity();
+  if (presetSchedule.active() || settingsMode || configSavePending) network.noteActivity();
   if (!deviceRestartPending && !Update.isRunning()) network.loop();
-  if (network.isConnected() || network.isAPActive()) {
+  if (!deviceRestartPending && (network.isConnected() || network.isAPActive())) {
     ArduinoOTA.handle();
     server.handleClient();
   }
