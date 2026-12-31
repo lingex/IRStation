@@ -15,6 +15,7 @@
 #include <U8g2lib.h>
 #include <WebServer.h>
 #include <WiFi.h>
+#include <EasyWiFi.h>
 #include <ESPmDNS.h>
 #include <driver/gpio.h>
 #include <esp_now.h>
@@ -44,7 +45,11 @@ EasyConfigMaintenance serialConfig(Serial, LittleFS, 16384);
 #endif
 
 #ifndef IRSTATION_AP_PASSWORD
-#define IRSTATION_AP_PASSWORD "irbox"
+#define IRSTATION_AP_PASSWORD "12345678"
+// Preserve the OTA credential used by the existing PlatformIO environment.
+#ifndef IRSTATION_OTA_PASSWORD
+#define IRSTATION_OTA_PASSWORD "irbox"
+#endif
 #endif
 
 #ifndef IRSTATION_OTA_PASSWORD
@@ -288,7 +293,7 @@ bool backlightOn = false;
 bool backlightPwmReady = false;
 bool backlightAwake = false;
 bool backlightPreviewActive = false;
-bool apMode = false;
+EasyWiFi network;
 bool fileSystemReady = false;
 bool configLoaded = false;
 bool wifiRestartRequired = false;
@@ -599,12 +604,17 @@ bool parseBacklightBrightness(String value, uint8_t &brightness) {
   return true;
 }
 
-void noteActivity() {
+void wakeBacklight() {
   lastActivityMs = millis();
   backlightAwake = true;
   backlightPreviewActive = false;
   applyBacklightOutput();
   displayDirty = true;
+}
+
+void noteActivity() {
+  network.noteActivity();
+  wakeBacklight();
 }
 
 bool parseLcdTime(String value, uint16_t &minuteOfDay) {
@@ -1664,7 +1674,7 @@ String isoTime() {
 }
 
 String ipString() {
-  return apMode ? WiFi.softAPIP().toString() : WiFi.localIP().toString();
+  return network.isAPActive() ? WiFi.softAPIP().toString() : WiFi.localIP().toString();
 }
 
 String mdnsHostnameFromDeviceId(const String &value) {
@@ -1800,11 +1810,11 @@ String stateJson() {
   json += ",\"device\":{\"id\":\"";
   json += jsonEscape(deviceId);
   json += "\",\"wifi\":\"";
-  json += apMode ? "ap" : "sta";
+  json += network.isAPActive() ? "ap" : "sta";
   json += "\",\"ip\":\"";
   json += ipString();
   json += "\",\"rssi\":";
-  json += apMode ? 0 : WiFi.RSSI();
+  json += network.isAPActive() ? 0 : WiFi.RSSI();
   json += ",\"heap\":";
   json += ESP.getFreeHeap();
   json += ",\"uptime\":";
@@ -2167,7 +2177,7 @@ void handleRoot() {
 }
 
 void handleState() {
-  noteActivity();
+  wakeBacklight();  // Dashboard polling keeps the LCD awake without extending AP idle time.
   sendApi(stateJson());
 }
 
@@ -2702,7 +2712,7 @@ void handleNotFound() {
 }
 
 void drawWifiBars(int x, int y, int rssi) {
-  const int bars = apMode ? 4 : (rssi > -55 ? 4 : rssi > -67 ? 3 : rssi > -75 ? 2 : rssi > -85 ? 1 : 0);
+  const int bars = network.isAPActive() ? 4 : !network.isConnected() ? 0 : (rssi > -55 ? 4 : rssi > -67 ? 3 : rssi > -75 ? 2 : rssi > -85 ? 1 : 0);
   for (int i = 0; i < 4; i++) {
     const int h = 2 + i * 2;
     if (i < bars) {
@@ -2812,9 +2822,9 @@ void drawTopBar(const char *leftText) {
     formatLcdDateTime(buf, sizeof(buf), tmNow);
     u8g2.drawStr(0, 8, buf);
   } else {
-    u8g2.drawStr(0, 8, apMode ? "AP MODE" : "TIME --:--");
+    u8g2.drawStr(0, 8, network.isAPActive() ? "AP MODE" : "TIME --:--");
   }
-  u8g2.drawStr(93, 8, apMode ? "AP" : "STA");
+  u8g2.drawStr(93, 8, network.isAPActive() ? "AP" : "STA");
   drawWifiBars(112, 8, WiFi.RSSI());
   u8g2.drawHLine(0, 11, 128);
 }
@@ -3135,29 +3145,36 @@ void pollIrReceiver() {
   }
 }
 
+void startNetworkServices() {
+  server.begin();
+  startMdns();
+  ArduinoOTA.begin();
+  displayDirty = true;
+}
+
+void stopNetworkServices() {
+  ArduinoOTA.end();
+  server.stop();
+  if (mdnsReady) MDNS.end();
+  mdnsReady = false;
+  displayDirty = true;
+}
+
 void setupWiFi() {
   mdnsHostname = mdnsHostnameFromDeviceId(deviceId);
-  WiFi.mode(WIFI_STA);
-  WiFi.setHostname(mdnsHostname.c_str());
-  if (wifiSsid.length()) {
-    WiFi.begin(wifiSsid.c_str(), wifiPassword.c_str());
-    const uint32_t start = millis();
-    while (WiFi.status() != WL_CONNECTED && millis() - start < 15000) {
-      serialConfig.poll();
-      delay(200);
-    }
-  }
-
-  if (WiFi.status() == WL_CONNECTED) {
-    apMode = false;
+  network.setHostname(mdnsHostname);
+  network.setAP(IRSTATION_AP_SSID, IRSTATION_AP_PASSWORD, ESPNOW_CHANNEL);
+  network.onAPStarted([] {
+    WiFi.softAPsetHostname(mdnsHostname.c_str());
+    startNetworkServices();
+  });
+  network.onAPStopped(stopNetworkServices);
+  network.onConnected([] {
     configTime(8 * 3600, 0, "ntp.aliyun.com", "pool.ntp.org");
-    return;
-  }
-
-  apMode = true;
-  WiFi.mode(WIFI_AP);
-  WiFi.softAPsetHostname(mdnsHostname.c_str());
-  WiFi.softAP(IRSTATION_AP_SSID, IRSTATION_AP_PASSWORD, ESPNOW_CHANNEL);
+    startNetworkServices();
+  });
+  network.onDisconnected(stopNetworkServices);
+  network.begin(wifiSsid, wifiPassword);
 }
 
 void setupOta() {
@@ -3189,10 +3206,13 @@ void setupOta() {
     showLcdNotice("OTA FAILED", LcdNoticeKind::Error);
     Serial.printf("OTA error: %u\n", static_cast<unsigned>(error));
   });
-  ArduinoOTA.begin();
 }
 
 void setupWeb() {
+  server.on("/api/setup-activity", HTTP_POST, [] {
+    network.noteActivity();
+    server.send(204);
+  });
   server.on("/", HTTP_GET, handleRoot);
   server.on("/api/state", HTTP_GET, handleState);
   server.on("/api/protocols", HTTP_GET, handleProtocols);
@@ -3216,7 +3236,6 @@ void setupWeb() {
   server.on("/api/reload-config", HTTP_GET, handleReloadConfig);
   server.on("/api/help", HTTP_GET, handleHelp);
   server.onNotFound(handleNotFound);
-  server.begin();
 }
 
 bool validateSerialConfig(const String &content, String &error) {
@@ -3297,18 +3316,22 @@ void setup() {
   drawDisplay();
 
   irrecv.enableIRIn();
+  setupWeb();
+  setupOta();
   setupWiFi();
   setupEspNow();
-  setupWeb();
-  startMdns();
-  setupOta();
   drawDisplay();
 }
 
 void loop() {
-  ArduinoOTA.handle();
   serialConfig.poll();
-  server.handleClient();
+  // A timed sleep preset and unsaved local edits must survive a router outage.
+  if (presetScheduleActive || settingsMode || configSavePending) network.noteActivity();
+  if (!deviceRestartPending && !Update.isRunning()) network.loop();
+  if (network.isConnected() || network.isAPActive()) {
+    ArduinoOTA.handle();
+    server.handleClient();
+  }
   if (deviceRestartPending && static_cast<int32_t>(millis() - deviceRestartDueMs) >= 0) {
     delay(50);
     ESP.restart();

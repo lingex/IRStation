@@ -436,6 +436,7 @@ function render(s){
  byId('swing').setAttribute('aria-checked',state.swing);
  byId('light').setAttribute('aria-checked',state.displayLight);
  byId('net').classList.add('online');
+ setupActive=s.device.wifi==='ap';
  byId('net').textContent=s.device.wifi==='ap'?'Access point':'Connected';
  byId('ip').textContent='IP '+s.device.ip;
  const mdns=s.device.mdns||{}; document.getElementById('mdns').textContent=mdns.ready?('mDNS '+mdns.hostname+'.local'):'mDNS unavailable';
@@ -459,6 +460,13 @@ function render(s){
  document.getElementById('restartDevice').classList.toggle('restartNeeded',!!s.config.wifiRestartRequired);
  renderDebugMsg(s);
 }
+let setupActive=false, lastSetupInput=0;
+document.addEventListener('input',()=>{
+ const now=Date.now();
+ if(!setupActive||now-lastSetupInput<10000)return;
+ lastSetupInput=now;
+ fetch('/api/setup-activity',{method:'POST'}).catch(()=>{});
+});
 let revision=0, pending=0;
 async function refresh(){
  if(pending)return;

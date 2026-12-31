@@ -140,6 +140,10 @@ operation.
 ```
 
 If no SSID is configured, the device starts an AP named `IRStation` with password `12345678`. `include/secrets.h` is only an optional build-time fallback when `/config.json` is missing.
+[EasyWiFi](lib/EasyWiFi/README.md) connects in the background at boot and after a disconnect. Each attempt allows 15 seconds for an IP address and retries start 30 seconds apart. After 3 minutes offline the protected AP opens on the configured ESP-NOW channel. A successful connection closes the AP and restores HTTP, mDNS, OTA and network time. Local IR and buttons remain active while offline.
+
+With a saved SSID the device restarts after an hour of idle fallback operation. User input resets this timer. Status polling does not extend it. Active sleep presets, local settings and pending saves defer the restart.
+
 When the device is in AP mode, the web UI shows a Wi-Fi setup panel. Saving
 SSID/password updates `/config.json`; reboot the device to join the new network.
 
@@ -271,12 +275,11 @@ pio run -e esp32c3 --target uploadfs
 ```
 
 Subsequent firmware updates use ArduinoOTA on port 3232 in STA or fallback AP
-mode. Set `IRSTATION_OTA_PASSWORD` in `include/secrets.h` to customize the device's
-OTA password; the default is the fallback AP password (`12345678`). Set the same
-password in the upload shell and supply the device's IP or mDNS hostname:
+mode. The stock build uses `irbox` for OTA, matching `platformio.ini`. Set
+`IRSTATION_OTA_PASSWORD` in `include/secrets.h` and update the upload flag
+`--auth` together. If only a custom AP password is defined, OTA uses it too.
 
 ```powershell
-$env:IRSTATION_OTA_PASSWORD = '12345678'
 pio run -e esp32c3_ota --target upload --upload-port irstation-01.local
 ```
 
