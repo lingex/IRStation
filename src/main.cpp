@@ -142,6 +142,10 @@ struct AirState {
 struct IrRxEvent {
   uint32_t sequence = 0;
   uint32_t receivedMs = 0;
+  String timestamp;
+  uint16_t bits = 0;
+  uint16_t rawlen = 0;
+  String hex;
   String protocol;
   String summary;
   String error;
@@ -1761,6 +1765,15 @@ void appendIrRxEventJson(String &json, const IrRxEvent &event, bool includeState
   json += event.model;
   json += ",\"lastMs\":";
   json += event.receivedMs;
+  json += ",\"timestamp\":\"";
+  json += event.timestamp;
+  json += "\",\"bits\":";
+  json += event.bits;
+  json += ",\"rawlen\":";
+  json += event.rawlen;
+  json += ",\"hex\":\"";
+  json += event.hex;
+  json += "\"";
   json += ",\"acDecoded\":";
   json += event.acDecoded ? "true" : "false";
   json += ",\"confirmed\":";
@@ -1914,6 +1927,8 @@ String stateJson() {
   appendIrRxEventJson(json, lastValidIrRx);
   json += ",\"rxQueueCount\":";
   json += irRxEventCount;
+  json += ",\"rxSequence\":";
+  json += irRxNextSequence - 1;
   json += "}";
   json += ",\"config\":{\"file\":\"";
   json += CONFIG_FILE;
@@ -2013,7 +2028,7 @@ AirState airFromStdState(const stdAc::state_t &state, const AcCapabilities &capa
 
 String irRxJson() {
   String json;
-  json.reserve(4096);
+  json.reserve(768 + 768 * irRxEventCount);
   json += "{\"ok\":true,\"rx\":";
   appendIrRxEventJson(json, lastValidIrRx);
   if (hasLastValidIrRx) {
@@ -3127,9 +3142,16 @@ void pollIrReceiver() {
   IrRxEvent event;
   event.sequence = irRxNextSequence++;
   event.receivedMs = now;
+  event.timestamp = currentIsoTimestamp();
+  event.rawlen = irResults.rawlen;
   event.protocol = typeToString(irResults.decode_type, irResults.repeat);
   event.error = irResults.overflow ? "Capture buffer overflow" : "";
   event.noise = irResults.overflow || irResults.decode_type == decode_type_t::UNKNOWN;
+  // UNKNOWN carries a hash and an estimated length, not decoded data.
+  if (!event.noise) {
+    event.bits = irResults.bits;
+    event.hex = resultToHexidecimal(&irResults);
+  }
 
   String summary = IRAcUtils::resultAcToString(&irResults);
   if (!summary.length()) summary = resultToHumanReadableBasic(&irResults);

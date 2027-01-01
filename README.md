@@ -270,7 +270,15 @@ While intermediate steps remain, `endTime` and `endTargetTemp` describe the
 final action. Only Weekend uses the final target temperature.
 
 The IR receiver listens continuously. It keeps the eight newest captures in a
-bounded, newest-first event queue returned by `/api/ir`. `UNKNOWN` signals and
+newest-first queue in RAM returned by `/api/ir`. **Settings → IR messages**
+shows the latest three captures with local 24-hour time (or uptime before clock
+sync), protocol, decoded bit count, capture buffer length (`rawlen`) and decoded
+hex data. Expand **Decoded state** to inspect A/C settings. **Protocol match**
+compares the decoded protocol with the configured transmit protocol. Possible
+brands come from the [library's protocol families](lib/IRremoteESP8266/SupportedProtocols.md).
+For example, some Gree remotes use `KELVINATOR`.
+
+`UNKNOWN` signals and
 capture overflows are marked as noise and remain available for diagnostics, but
 they do not replace the last confirmed A/C state. `/api/ir/apply` always uses
 that last confirmed state to update the saved remote state and learned

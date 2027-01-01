@@ -73,6 +73,13 @@ sup{font-size:.36em;vertical-align:top;display:inline-block;margin-top:.48em;let
 .muted,.foot,.configStatus{font-size:13px;color:var(--dim);overflow-wrap:anywhere}
 .foot{justify-content:center;gap:8px 22px;margin-top:22px}
 #irPanel .foot{justify-content:start;margin:0}
+#irMessages{margin-top:12px;overflow-wrap:anywhere}
+#irMessages article+article{border-top:1px solid var(--line);margin-top:14px;padding-top:14px}
+.irHead{display:flex;gap:4px 12px;align-items:center;flex-wrap:wrap;font-variant-numeric:tabular-nums}
+.irHead strong{color:var(--ink);font-size:14px}
+.irHead span:last-child{margin-left:auto}
+#irMessages code{display:block;color:var(--ink);margin-top:6px}
+#irMessages summary{font:inherit;color:var(--blue);margin-top:4px}
 .presetConfig{margin:12px 0}
 .profileTabs{display:flex;gap:18px;flex-wrap:wrap;margin-top:16px}
 .profileTabs .seg{flex:1;margin:0;gap:4px}
@@ -211,6 +218,7 @@ pre{max-height:300px}
         <progress id="firmwareProgress" max="100" hidden></progress>
         <div class="configStatus" id="firmwareStatus" role="status"></div>
       </details>
+      <div class="panel wide"><div class="label">IR messages</div><div class="muted" id="irMessages">No IR messages</div></div>
       <div class="panel wide" id="debugPanel"><div class="label">ESP-NOW messages</div><pre class="debugMsgs" id="debugMsg">No ESP-NOW messages</pre></div>
     </div>
   </section>
@@ -423,6 +431,7 @@ function selectPage(page,persist=true){
  const selected=page==='advanced'?'advanced':'daily';
  document.querySelectorAll('[data-view]').forEach(el=>{const active=el.dataset.view===selected; el.classList.toggle('active',active); el.setAttribute('aria-hidden',active?'false':'true');});
  document.querySelectorAll('[data-page]').forEach(el=>{const active=el.dataset.page===selected; el.classList.toggle('active',active); el.setAttribute('aria-pressed',active?'true':'false');});
+ if(selected==='advanced')refreshIrMessages();
  if(persist){try{localStorage.setItem(PAGE_STORAGE_KEY,selected);}catch(e){} window.scrollTo(0,0);}
 }
 async function apiRequest(path,options={}){
@@ -490,7 +499,70 @@ function presetLabel(p){
  const end=p.endTime?' · '+p.endTime+' → '+(p.kind==='weekend'?p.endTargetTemp+'°C':'Off'):'';
  return kind+' '+mode+' '+(p.time||'--:--')+' '+action+end;
 }
+// Candidate brands by protocol family from IRremoteESP8266/SupportedProtocols.md.
+const irBrands={
+ BOSCH:'Bosch, Durastar',CARRIER:'Carrier, Surrey',COOLIX:'Beko, Midea',
+ ELECTRA:'Electra, AEG, AUX, Centek, Electrolux, Frigidaire, Subtropic',
+ FUJITSU:'Fujitsu, Fujitsu General, OGeneral',
+ GREE:'Gree, Amana, Cooper & Hunter, EKOKAI, Green, RusClimate, Soleus Air, Ultimate, Vailland',
+ HAIER:'Haier, Daichi, Mabe',KELON:'Kelon, Hisense',KELVINATOR:'Kelvinator, Gree, Sharp',
+ LG:'LG, General Electric',MIDEA:'Midea, Comfee, Danby, Kaysun, Keystone, Lennox, MrCool, Pioneer System, Trotec',
+ MIRAGE:'Mirage, Maxell, Tronitechnik',MITSUBISHI:'Mitsubishi Electric',MITSUBISHI_HEAVY:'Mitsubishi Heavy Industries',
+ NEOCLIMA:'Neoclima, Soleus Air',TCL:'TCL, Daewoo, Electrolux, Leberg, Teknopoint',
+ TECO:'Alaska',TOSHIBA:'Toshiba, Carrier',TROTEC:'Trotec, Duux'
+};
+function irMessage(event,protocol){
+ const row=document.createElement('article');
+ const head=document.createElement('div');
+ head.className='irHead';
+ const time=event.timestamp?event.timestamp.replace('T',' '):'Uptime '+Math.floor(event.lastMs/1000)+'s';
+ const name=document.createElement('strong');
+ name.textContent=event.noise?'Unknown':event.protocol;
+ const match=document.createElement('span');
+ const same=event.acDecoded&&event.protocol===protocol;
+ match.textContent=event.error||(!event.acDecoded?'No AC match':same?'Protocol match':'Differs from '+protocol);
+ if(same)match.className='ok';
+ head.append(time,name,match);
+ row.append(head);
+ if(event.acDecoded){
+  const family=event.protocol.replace(/(_AC|_?\d).*$/,'');
+  row.append('Possible brands · '+(irBrands[family]||family));
+ }
+ const data=document.createElement('code');
+ data.textContent=[event.bits?event.bits+' bit':'','rawlen '+event.rawlen,event.hex].filter(Boolean).join(' · ');
+ row.append(data);
+ if(event.acDecoded&&event.summary){
+  const details=document.createElement('details'),label=document.createElement('summary');
+  label.textContent='Decoded state';
+  details.append(label,event.summary);
+  row.append(details);
+ }
+ return row;
+}
+let currentIr,irHistoryKey='',irLoading=false;
+async function refreshIrMessages(){
+ if(!currentIr||irLoading||!byId('advancedPage').classList.contains('active'))return;
+ const {protocol,rxSequence}=currentIr;
+ const key=protocol+'/'+rxSequence;
+ if(key===irHistoryKey)return;
+ irLoading=true;
+ try{
+  const events=rxSequence?(await api('/api/ir')).queue.events.slice(0,3):[];
+  const list=byId('irMessages');
+  list.replaceChildren(...events.map(event=>irMessage(event,protocol)));
+  if(!events.length)list.textContent='No IR messages';
+  irHistoryKey=key;
+ }catch(error){
+  byId('irMessages').textContent='Unable to load IR messages';
+  irHistoryKey='';
+ }finally{
+  irLoading=false;
+  if(currentIr.protocol!==protocol||currentIr.rxSequence!==rxSequence)refreshIrMessages();
+ }
+}
 function renderDebugMsg(s){
+ currentIr=s.ir;
+ refreshIrMessages();
  const msgs=(s.espnow&&s.espnow.debugMsg)||[];
  document.getElementById('debugMsg').textContent=msgs.length?msgs.join('\n'):'No ESP-NOW messages';
 }
