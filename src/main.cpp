@@ -1542,7 +1542,6 @@ bool dispatchEspNowCommand(const String &cmd, const String &uid, const String &s
   lastEspNowSender = sender;
   lastEspNowRxMs = millis();
   lastEspNowError = "Unsupported command: " + cmd;
-  showLcdNotice("ESPNOW CMD?", LcdNoticeKind::Warning, LCD_NOTICE_SHORT_MS);
   return false;
 }
 
@@ -1557,7 +1556,6 @@ void processEspNowCommand() {
   if (error) {
     lastEspNowError = "Invalid JSON: " + String(error.c_str());
     lastEspNowRxMs = millis();
-    showLcdNotice("ESPNOW JSON", LcdNoticeKind::Warning, LCD_NOTICE_SHORT_MS);
     return;
   }
 
@@ -1570,7 +1568,6 @@ void processEspNowCommand() {
 
   if (!validateEspNowChecksum(doc)) {
     lastEspNowRxMs = millis();
-    showLcdNotice("ESPNOW CHK", LcdNoticeKind::Warning, LCD_NOTICE_SHORT_MS);
     return;
   }
 
@@ -1584,7 +1581,6 @@ void processEspNowCommand() {
   if (!uid.length() || !cmd.length()) {
     lastEspNowError = "Missing uid or cmd";
     lastEspNowRxMs = millis();
-    showLcdNotice("ESPNOW BAD", LcdNoticeKind::Warning, LCD_NOTICE_SHORT_MS);
     return;
   }
 
