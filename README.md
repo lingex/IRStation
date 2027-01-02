@@ -212,6 +212,7 @@ so browser or automation commands cannot overwrite an in-progress button edit.
 | Cancel active preset | `/api/preset/cancel` |
 | Resend current state | `/api/send` |
 | Confirmed IR and receive event queue | `/api/ir` |
+| Raw pulse durations for a recent capture | `/api/ir/raw?sequence=42` |
 | Apply learned A/C state | `/api/ir/apply` |
 | IR protocol config | `/api/config?protocol=KELVINATOR&model=1` |
 | LCD day brightness | `/api/config?dayActive=45&dayIdle=10` |
@@ -278,11 +279,22 @@ compares the decoded protocol with the configured transmit protocol. Possible
 brands come from the [library's protocol families](lib/IRremoteESP8266/SupportedProtocols.md).
 For example, some Gree remotes use `KELVINATOR`.
 
-`UNKNOWN` signals and
-capture overflows are marked as noise and remain available for diagnostics, but
-they do not replace the last confirmed A/C state. `/api/ir/apply` always uses
-that last confirmed state to update the saved remote state and learned
-protocol/model without sending IR.
+Expand **Raw pulses (µs)** to view and copy the alternating mark and space
+durations, starting with the first mark. The latest three captures retain
+timings in RAM. Use the event's `sequence` with `/api/ir/raw` to fetch
+`durationsUs`. The receiver reserves the first buffer slot, so a capture with
+`rawlen` 280 has 279 durations. Older sequences return HTTP 404.
+
+If a long capture decodes as a short GREE command, IRStation checks the
+second half. **Recovered** indicates a validated KELVINATOR command.
+**Partial decode** blocks learning until another valid A/C capture arrives.
+`UNKNOWN` signals and capture overflows remain in the history as noise.
+None of these failed captures replace the last confirmed A/C state.
+
+`/api/ir/apply` saves the confirmed state and protocol/model without sending
+IR. Add `protocol=0` to keep the configured protocol and model. The web UI
+passes `sequence` to apply only the displayed capture. A changed sequence or
+blocked learning returns HTTP 409.
 
 The default IR protocol is `KELVINATOR`, configured in `platformio.ini` and mirrored in `data/config.json`. Change `/config.json` or call `/api/config?protocol=...&model=...` after flashing. The exact protocol must match your air conditioner for IR sending to work.
 

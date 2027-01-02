@@ -80,6 +80,8 @@ sup{font-size:.36em;vertical-align:top;display:inline-block;margin-top:.48em;let
 .irHead span:last-child{margin-left:auto}
 #irMessages code{display:block;color:var(--ink);margin-top:6px}
 #irMessages summary{font:inherit;color:var(--blue);margin-top:4px}
+#irMessages textarea{height:112px;font-size:13px}
+#irMessages button{margin-top:5px;min-height:36px;padding:6px 12px}
 .presetConfig{margin:12px 0}
 .profileTabs{display:flex;gap:18px;flex-wrap:wrap;margin-top:16px}
 .profileTabs .seg{flex:1;margin:0;gap:4px}
@@ -205,7 +207,7 @@ pre{max-height:300px}
         <div class="muted">Night can span midnight. Equal start/end times disable the night period.</div>
         <div class="muted" id="backlightCurrent"></div><div class="configStatus" id="backlightStatus" role="status"></div>
       </div>
-      <div class="panel wide" id="irPanel"><div class="label">IR receiver</div><div class="foot"><span id="irrx">No signal</span></div><button id="applyIr" style="margin-top:8px">Apply learned state</button></div>
+      <div class="panel wide" id="irPanel"><div class="label">IR receiver</div><div class="foot"><span id="irrx">No signal</span></div><button id="applyIr" disabled style="margin-top:8px">Apply learned state</button></div>
       <div class="panel wide" id="wifiPanel"><div class="label">Wi-Fi setup</div><div class="form"><input id="ssid" placeholder="SSID"><input id="password" type="password" placeholder="Password"><button id="saveWifi">Save</button></div><div class="muted" id="wifiNote"></div></div>
       <div class="panel wide" id="configFilePanel"><div class="configHead"><div><div class="label">Configuration file</div><div class="muted" style="margin-top:0">Directly edit /config.json. Saving validates and hot-loads supported settings.</div></div><button id="toggleConfigFile">Edit config.json</button></div><div class="configEditor" id="configEditorWrap" hidden><textarea id="configEditor" aria-label="config.json editor" spellcheck="false"></textarea><div class="configStatus" id="configStatus">Not loaded</div><div class="configActions"><button id="formatConfig">Check & format</button><button id="reloadConfigFile">Reload file</button><button id="saveConfigFile">Save & hot-load</button><button id="restartDevice">Restart device</button></div></div></div>
       <details class="panel wide" id="firmwarePanel">
@@ -511,6 +513,38 @@ const irBrands={
  NEOCLIMA:'Neoclima, Soleus Air',TCL:'TCL, Daewoo, Electrolux, Leberg, Teknopoint',
  TECO:'Alaska',TOSHIBA:'Toshiba, Carrier',TROTEC:'Trotec, Duux'
 };
+function irTimings(sequence){
+ const details=document.createElement('details'),label=document.createElement('summary');
+ const text=document.createElement('textarea'),copy=document.createElement('button');
+ label.textContent='Raw pulses (µs)';
+ text.readOnly=true;
+ text.setAttribute('aria-label','Pulse durations in microseconds');
+ copy.textContent='Copy pulses';
+ copy.hidden=true;
+ copy.onclick=async()=>{
+  text.select();
+  try{
+   if(navigator.clipboard)await navigator.clipboard.writeText(text.value);
+   else if(!document.execCommand('copy'))throw new Error();
+   notify('Pulses copied');
+  }catch{notify('Select and copy the pulse data');}
+ };
+ let loading=false;
+ details.ontoggle=async()=>{
+  if(!details.open||loading||!copy.hidden)return;
+  loading=true;
+  text.value='Loading…';
+  try{
+   const raw=await api('/api/ir/raw?sequence='+sequence);
+   text.value=raw.durationsUs.join(', ');
+   label.textContent='Raw pulses (µs) · '+raw.durationsUs.length;
+   copy.hidden=false;
+  }catch(error){text.value=error.message;}
+  finally{loading=false;}
+ };
+ details.append(label,text,copy);
+ return details;
+}
 function irMessage(event,protocol){
  const row=document.createElement('article');
  const head=document.createElement('div');
@@ -521,6 +555,8 @@ function irMessage(event,protocol){
  const match=document.createElement('span');
  const same=event.acDecoded&&event.protocol===protocol;
  match.textContent=event.error||(!event.acDecoded?'No AC match':same?'Protocol match':'Differs from '+protocol);
+ if(event.partial)match.className='error';
+ if(event.recovered)match.textContent='Recovered · '+match.textContent;
  if(same)match.className='ok';
  head.append(time,name,match);
  row.append(head);
@@ -537,6 +573,7 @@ function irMessage(event,protocol){
   details.append(label,event.summary);
   row.append(details);
  }
+ row.append(irTimings(event.sequence));
  return row;
 }
 let currentIr,irHistoryKey='',irLoading=false;
@@ -708,7 +745,10 @@ function render(s){
   byId(id).disabled=!['cool','heat'].includes(state.mode);
   byId(id).classList.toggle('active',!!preset.active&&preset.kind===kind);
  }
- const rx=s.ir.rx||{}; document.getElementById('irrx').textContent=rx.lastMs?(rx.protocol+' '+(rx.acDecoded?'AC':'raw')+' '+(rx.summary||'')):'No signal'; document.getElementById('applyIr').disabled=!rx.acDecoded;
+ const rx=s.ir.rx||{};
+ byId('irrx').textContent=s.ir.learningBlocked?'Partial decode. Press the remote again.':
+  rx.acDecoded?rx.protocol+' AC '+rx.summary:'No signal';
+ byId('applyIr').disabled=s.ir.learningBlocked||!rx.acDecoded;
  document.getElementById('wifiPanel').style.display=(s.device.wifi=='ap'||s.config.wifiRestartRequired)?'block':'none'; document.getElementById('wifiNote').textContent=s.config.wifiRestartRequired?'Saved. Wait 10s, then reboot to use the new Wi-Fi.':'AP mode setup';
  document.getElementById('restartDevice').classList.toggle('restartNeeded',!!s.config.wifiRestartRequired);
  renderDebugMsg(s);
@@ -777,7 +817,9 @@ document.querySelectorAll('[data-backlight]').forEach(row=>{
 });
 document.getElementById('protocolSelect').onchange=e=>command('/api/config?protocol='+encodeURIComponent(e.target.value));
 document.getElementById('modelSelect').onchange=e=>command('/api/config?model='+encodeURIComponent(e.target.value));
-document.getElementById('applyIr').onclick=()=>command('/api/ir/apply');
+byId('applyIr').onclick=async()=>{
+ if(!await command('/api/ir/apply?sequence='+currentIr.rx.sequence))await refresh();
+};
 document.getElementById('runWeekday').onclick=()=>command('/api/preset/run?kind=weekday');
 document.getElementById('runWeekend').onclick=()=>command('/api/preset/run?kind=weekend');
 document.getElementById('cancelPreset').onclick=()=>command('/api/preset/cancel');

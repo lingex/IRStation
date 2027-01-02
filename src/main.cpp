@@ -12,6 +12,7 @@
 #include <IRrecv.h>
 #include <IRremoteESP8266.h>
 #include <IRutils.h>
+#include "IrCapture.h"
 #include <OneButton.h>
 #include <U8g2lib.h>
 #include <WebServer.h>
@@ -107,6 +108,7 @@ constexpr uint8_t TEMP_MAX_C = 35;
 constexpr uint16_t IR_CAPTURE_BUFFER_SIZE = 1024;
 constexpr uint8_t IR_CAPTURE_TIMEOUT_MS = 50;
 constexpr uint8_t IR_RX_EVENT_QUEUE_SIZE = 8;
+constexpr uint8_t IR_RAW_HISTORY_SIZE = 3;
 constexpr size_t IR_RX_SUMMARY_MAX_LENGTH = 320;
 constexpr size_t ESPNOW_MAX_PAYLOAD_SIZE = 250;
 constexpr uint8_t ESPNOW_DEBUG_MSG_COUNT = 3;
@@ -145,6 +147,7 @@ struct IrRxEvent {
   String timestamp;
   uint16_t bits = 0;
   uint16_t rawlen = 0;
+  ircapture::Result frame = ircapture::Result::Normal;
   String hex;
   String protocol;
   String summary;
@@ -193,6 +196,9 @@ struct SleepPresetProfile {
 AirState air;
 AirState editAir;
 IrRxEvent irRxEvents[IR_RX_EVENT_QUEUE_SIZE];
+ircapture::Pulses<IR_CAPTURE_BUFFER_SIZE> irPulseHistory[IR_RAW_HISTORY_SIZE];
+uint8_t irPulseNext = 0;
+bool irLearningBlocked = false;
 IrRxEvent lastValidIrRx;
 OneButton button1(PIN_BTN1, true, true);
 OneButton button2(PIN_BTN2, true, true);
@@ -1771,6 +1777,10 @@ void appendIrRxEventJson(String &json, const IrRxEvent &event, bool includeState
   json += event.bits;
   json += ",\"rawlen\":";
   json += event.rawlen;
+  json += ",\"partial\":";
+  json += event.frame == ircapture::Result::Partial ? "true" : "false";
+  json += ",\"recovered\":";
+  json += event.frame == ircapture::Result::Recovered ? "true" : "false";
   json += ",\"hex\":\"";
   json += event.hex;
   json += "\"";
@@ -1929,6 +1939,8 @@ String stateJson() {
   json += irRxEventCount;
   json += ",\"rxSequence\":";
   json += irRxNextSequence - 1;
+  json += ",\"learningBlocked\":";
+  json += irLearningBlocked ? "true" : "false";
   json += "}";
   json += ",\"config\":{\"file\":\"";
   json += CONFIG_FILE;
@@ -2031,6 +2043,8 @@ String irRxJson() {
   json.reserve(768 + 768 * irRxEventCount);
   json += "{\"ok\":true,\"rx\":";
   appendIrRxEventJson(json, lastValidIrRx);
+  json += ",\"learningBlocked\":";
+  json += irLearningBlocked ? "true" : "false";
   if (hasLastValidIrRx) {
     json += ",\"state\":";
     appendAirStateJson(json, lastValidIrRx.state);
@@ -2709,14 +2723,46 @@ void handleIrStatus() {
   sendApi(irRxJson());
 }
 
+void handleIrRaw() {
+  noteActivity();
+  const String sequence = server.arg("sequence");
+  for (const auto &raw : irPulseHistory) {
+    if (!raw.count || sequence != String(raw.sequence)) continue;
+    String json;
+    if (!json.reserve(64 + raw.count * 7)) {
+      sendError(503, "Insufficient memory for IR timings");
+      return;
+    }
+    json += "{\"sequence\":";
+    json += raw.sequence;
+    json += ",\"durationsUs\":[";
+    for (uint16_t i = 0; i < raw.count; ++i) {
+      if (i) json += ',';
+      json += raw.microseconds(i);
+    }
+    json += "]}";
+    sendApi(json);
+    return;
+  }
+  sendError(404, "IR timings no longer available");
+}
+
 void handleIrApply() {
   noteActivity();
   if (rejectIfSettingsMode()) return;
+  if (irLearningBlocked) {
+    sendError(409, "Incomplete IR frame. Press the remote again.");
+    return;
+  }
   if (!hasLastValidIrRx) {
     sendError(400, "No decoded A/C IR state available");
     return;
   }
 
+  if (server.hasArg("sequence") && server.arg("sequence") != String(lastValidIrRx.sequence)) {
+    sendError(409, "IR capture changed. Check the latest state.");
+    return;
+  }
   const bool updateProtocol = !server.hasArg("protocol") || !isFalsy(server.arg("protocol"));
   if (updateProtocol && lastValidIrRx.protocol.length() && validProtocol(lastValidIrRx.protocol)) {
     acProtocol = lastValidIrRx.protocol;
@@ -2735,7 +2781,7 @@ void handleIrApply() {
 
 void handleHelp() {
   noteActivity();
-  sendApi(F("{\"ok\":true,\"configFile\":\"/config.json\",\"endpoints\":[\"/api/state\",\"/api/protocols\",\"/api/control?power=on&mode=cool&temp=26&fan=auto&swing=off&light=on\",\"/api/power?value=toggle\",\"/api/temp?delta=1\",\"/api/mode?value=heat\",\"/api/fan?value=5\",\"/api/swing?value=toggle\",\"/api/light?value=toggle\",\"/api/preset?wdCoolTemp=25&wdCoolTime=07:50&weCoolTarget=27\",\"/api/preset/run?kind=weekday\",\"/api/preset/run?kind=weekend\",\"/api/preset/cancel\",\"/api/send\",\"/api/ir\",\"/api/ir/apply\",\"/api/config?protocol=KELVINATOR&model=1\",\"/api/config?dayActive=45&dayIdle=10&nightActive=35&nightIdle=0&nightStart=23:00&nightEnd=07:55\",\"/api/config?ssid=YOUR_WIFI&password=YOUR_PASSWORD\",\"GET /api/config-file\",\"POST /api/config-file\",\"POST /api/restart\",\"POST /api/firmware\",\"/api/reload-config\"]}"));
+  sendApi(F("{\"ok\":true,\"configFile\":\"/config.json\",\"endpoints\":[\"/api/state\",\"/api/protocols\",\"/api/control?power=on&mode=cool&temp=26&fan=auto&swing=off&light=on\",\"/api/power?value=toggle\",\"/api/temp?delta=1\",\"/api/mode?value=heat\",\"/api/fan?value=5\",\"/api/swing?value=toggle\",\"/api/light?value=toggle\",\"/api/preset?wdCoolTemp=25&wdCoolTime=07:50&weCoolTarget=27\",\"/api/preset/run?kind=weekday\",\"/api/preset/run?kind=weekend\",\"/api/preset/cancel\",\"/api/send\",\"/api/ir\",\"/api/ir/raw?sequence=1\",\"/api/ir/apply\",\"/api/config?protocol=KELVINATOR&model=1\",\"/api/config?dayActive=45&dayIdle=10&nightActive=35&nightIdle=0&nightStart=23:00&nightEnd=07:55\",\"/api/config?ssid=YOUR_WIFI&password=YOUR_PASSWORD\",\"GET /api/config-file\",\"POST /api/config-file\",\"POST /api/restart\",\"POST /api/firmware\",\"/api/reload-config\"]}"));
 }
 
 void handleNotFound() {
@@ -3144,6 +3190,9 @@ void pollIrReceiver() {
   event.receivedMs = now;
   event.timestamp = currentIsoTimestamp();
   event.rawlen = irResults.rawlen;
+  irPulseHistory[irPulseNext].capture(event.sequence, irResults);
+  irPulseNext = (irPulseNext + 1) % IR_RAW_HISTORY_SIZE;
+  event.frame = ircapture::checkFrame(irrecv, irResults);
   event.protocol = typeToString(irResults.decode_type, irResults.repeat);
   event.error = irResults.overflow ? "Capture buffer overflow" : "";
   event.noise = irResults.overflow || irResults.decode_type == decode_type_t::UNKNOWN;
@@ -3164,7 +3213,10 @@ void pollIrReceiver() {
   event.summary = summary;
 
   stdAc::state_t decoded = ac.next;
-  if (!irResults.overflow && IRAcUtils::decodeToState(&irResults, &decoded, &ac.next)) {
+  if (event.frame == ircapture::Result::Partial) {
+    event.error = "Partial decode";
+    irLearningBlocked = true;
+  } else if (!irResults.overflow && IRAcUtils::decodeToState(&irResults, &decoded, &ac.next)) {
     const String protocolName = typeToString(decoded.protocol);
     const AcCapabilities capabilities = capabilitiesForProtocol(protocolName);
     event.state = airFromStdState(decoded, capabilities);
@@ -3174,6 +3226,7 @@ void pollIrReceiver() {
     event.noise = false;
     lastValidIrRx = event;
     hasLastValidIrRx = true;
+    irLearningBlocked = false;
   }
 
   enqueueIrRxEvent(event);
@@ -3355,6 +3408,7 @@ void setupWeb() {
   server.on("/api/preset/cancel", HTTP_GET, handlePresetCancel);
   server.on("/api/send", HTTP_GET, handleSend);
   server.on("/api/ir", HTTP_GET, handleIrStatus);
+  server.on("/api/ir/raw", HTTP_GET, handleIrRaw);
   server.on("/api/ir/apply", HTTP_GET, handleIrApply);
   server.on("/api/config", HTTP_GET, handleConfig);
   server.on("/api/config-file", HTTP_GET, handleConfigFileGet);
